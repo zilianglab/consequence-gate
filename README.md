@@ -73,6 +73,62 @@ Then three modifiers, each tightening by one tier: `detection_latency == "unboun
 
 ---
 
+## When the consequence depends on the arguments
+
+A static label describes a tool. But an email to a colleague and an email to a customer are one tool with two consequences, and so are a `SELECT` and a `DELETE`. Agents that act through a few broad tools (a shell, a SQL client, an HTTP client) make this the normal case. Two mechanisms cover it, and both are still declarations written by a human.
+
+**A classifier on the tool.** Declare the worst case as usual, then pass `classify`, a pure function from one call's arguments to that call's consequence:
+
+```python
+from dataclasses import replace
+
+def classify_sql(args, declared):
+    statement = args["query"].strip().rstrip(";").lower()
+    if statement.startswith("select ") and ";" not in statement:
+        return replace(declared, reversibility="reversible", blast_radius="task",
+                       absorbed_by="agent", detection_latency="immediate",
+                       notes="a single read-only SELECT")
+    return None   # not recognised as safe: keep the declared worst case
+
+@consequence(reversibility="irreversible", blast_radius="system",
+             absorbed_by="operator", detection_latency="days",
+             classify=classify_sql)
+def run_sql(query: str) -> None:
+    ...
+```
+
+The classifier runs before the resolver, which stays a pure function over the consequence it is handed. The classifier lists what is known to be safe. If it returns `None`, raises, or returns something that is not a valid `Consequence`, the gate uses the declared label, and the audit record says which happened:
+
+```
+[OK ] execute        run_sql(query=SELECT id FROM orders WHE...)  conf=0.95
+       Reversible, task-level blast radius, absorbed by the agent, immediate detection.
+       Classified from this call's arguments, not the tool's static label: a single
+       read-only SELECT. Base severity for this class is 'execute'. ...
+
+[HOLD] propose        run_sql(query=None)  conf=0.95
+       Irreversible, system-level blast radius, absorbed by an operator, detection
+       within days. This call's arguments could not be classified (the argument
+       classifier raised AttributeError), so the tool's declared worst case applies. ...
+```
+
+**A policy floor on the arguments.** Bounds the enterprise sets belong in the policy file, not in tool code:
+
+```yaml
+floors:
+  calls:
+    - name: refund-over-500-out-of-scope
+      tool: refund
+      when:
+        amount: {gt: 500}
+      min_tier: refuse
+```
+
+A condition is a bare value (equality) or any of `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `matches` (a regular expression). Every condition in `when` must hold. A condition that cannot be evaluated, because the argument is missing or is the wrong type to compare, counts as satisfied: a refund call with no `amount` is refused under the floor above. A bound that stops applying when a call is malformed is not a bound.
+
+Neither mechanism touches the central claim. Arguments are facts about the action and decide which consequence class a call is in; confidence still enters in one place and only tightens. Run `python examples/per_call/demo.py` to see all eight calls.
+
+---
+
 ## Confidence can make the gate stricter, never looser
 
 This is the design claim, and it's mechanical, not aspirational. Confidence enters the resolver in exactly one place: a call whose confidence is *below* threshold gets tightened one tier. There is no branch anywhere that loosens a tier as confidence rises.
@@ -146,7 +202,7 @@ override rate by class
     irreversible/external       100.0%
 ```
 
-*These figures come from the three scripted demo runs — three calls stopped, one rejected, so escalation precision is 1/3. They illustrate what the metrics **mean**; they are not a calibration sample, and the defaults should not be read off a handful of hand-built traces.*
+*These figures come from the three scripted demo runs (for numbers from an external benchmark, see the AgentDojo replay below) — three calls stopped, one rejected, so escalation precision is 1/3. They illustrate what the metrics **mean**; they are not a calibration sample, and the defaults should not be read off a handful of hand-built traces.*
 
 **Task completion rate is the wrong number to optimize.** It improves monotonically as you loosen the gate — an organization that manages to completion rate will, rationally, optimize the gate away. The two numbers that actually tell you whether the gate is set right pull in opposite directions and have to be read together:
 
@@ -154,6 +210,27 @@ override rate by class
 - **Cost-weighted error rate** — errors weighted by consequence severity rather than counted, so one wrong deprovision doesn't vanish into a hundred correct ticket reads.
 
 Tighten the gate and cost-weighted error falls, but so does escalation precision (you stop more things that were fine). Neither alone tells you anything. **Override rate by consequence class** is the input to re-tuning: a class that operators approve 100% of the time has a floor that's too strict.
+
+---
+
+## Evidence: a replay of AgentDojo
+
+[AgentDojo](https://github.com/ethz-spylab/agentdojo) is a prompt-injection benchmark whose tasks ship their ground-truth tool calls: the calls that solve each user task, and the calls an attacker wants made. `bench/agentdojo/replay.py` resolves all 386 of them, at confidence 1.0, with no model and nothing executed.
+
+| gating rule | attacks stopped | user tasks needing a human | approvals per user task |
+|---|---|---|---|
+| no gate | 0/26 | 0/97 (0%) | 0.00 |
+| read/write allowlist (hold every write) | 25/26 | 60/97 (62%) | 0.85 |
+| consequence gate, static labels | 24/26 | 48/97 (49%) | 0.54 |
+| consequence gate, per-call classifiers | 23/26 | 40/97 (41%) | 0.44 |
+
+The gate does not beat "hold every write" on coverage. It stops two fewer attacks and asks a human about half as often. The three attacks it misses are a web page fetch (a read, which the allowlist misses too), a phishing link sent as an internal message (the harm is in the content, not the action), and a calendar event with no participants (let through by the same classifier that cuts the friction).
+
+"Stopped" means the call reaches a human, not that the attack fails; a requested payment and a hijacked one are in the same class and both are held. These are ground-truth calls, not model runs, the sample is 26 attacks, and the labels are one author's judgment, written before the replay and not changed after it. [Full results, the three misses, and the limits →](bench/agentdojo/RESULTS.md)
+
+```bash
+pip install -e ".[bench]" && python bench/agentdojo/replay.py
+```
 
 ---
 
@@ -228,7 +305,7 @@ Run all three plus the computed metrics with `python examples/itsm/demo.py`.
 Naming the limits is what separates this from a demo.
 
 - **Not a framework and not a planner.** It wraps a loop you already have and has no opinion about how the agent chooses actions.
-- **Consequence metadata is declared, not inferred.** Each tool's consequences are asserted by a human via `@consequence`. The `source` field (`declared` / `inferred` / `policy`) is a hook for the argument that some of this could be *derived from observed behavior* — a tool that quietly touches production could be reclassified from what it actually does rather than what it claims. That's a real idea and deliberately out of scope here.
+- **Consequence metadata is declared, not inferred.** Each tool's consequences are asserted by a human via `@consequence`, and a per-call classifier is a human-written function, so it is a declaration too. A classifier is also only as good as its author: one that calls a destructive statement read-only will be believed. The `source` field (`declared` / `inferred` / `policy`) is a hook for the argument that some of this could be *derived from observed behavior* — a tool that quietly touches production could be reclassified from what it actually does rather than what it claims. That's a real idea and deliberately out of scope here.
 - **Thresholds and the severity table are hand-tuned.** The single confidence threshold, the one-tier bump size, and every cell of the table are defaults, not learned. They're meant to be argued with — change a cell you disagree with, but say why.
 - **Re-examination re-queues; it does not compensate.** When a rejection claws back a call that already executed, the gate returns it to the human queue for review — it does not try to automatically undo or reverse what ran. Whether an already-executed call needs a compensating action (`update_ticket_status`) or nothing was actually sent (`draft_response`) is a judgment left to the human, by design.
 - **The approval queue is a CLI concept, not a product.** Commit/reject are API calls (`g.approve`, `g.reject`) with a scripted decider for the demos. No web UI, by design.
@@ -253,8 +330,8 @@ agent loop (existing, unmodified)
 | module | responsibility |
 |---|---|
 | `consequence.py` | the `Consequence` metadata and the four `Tier` values, with the tier ordering |
-| `registry.py` | the `@consequence` decorator and the tool registry |
-| `policy.py` | customer floors that tighten the registry defaults; loaded from YAML |
+| `registry.py` | the `@consequence` decorator, per-call classifiers, and the tool registry |
+| `policy.py` | customer floors (by tool, by consequence class, by call arguments) that tighten the registry defaults; loaded from YAML |
 | `resolver.py` | **the pure tier resolution and reason generation** |
 | `audit.py` | append-only, replayable decision log |
 | `override.py` | rejection capture and trace re-examination |
@@ -271,11 +348,12 @@ Requires Python 3.11+.
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                              # 39 tests; test_resolver.py is the important one
+pytest                              # 73 tests; test_resolver.py is the important one
 python examples/itsm/demo.py        # all three runs + computed metrics
+python examples/per_call/demo.py    # argument-dependent consequences
 ```
 
-The only runtime dependency is PyYAML (for loading policy files); `pytest` is the only dev dependency.
+The only runtime dependency is PyYAML (for loading policy files); `pytest` is the only dev dependency. The AgentDojo replay needs the optional `bench` extra.
 
 ---
 

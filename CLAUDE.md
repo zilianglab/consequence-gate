@@ -14,13 +14,17 @@ Requires Python 3.11+ (`StrEnum`, PEP 604 unions).
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"        # editable install + pytest
 
-pytest                          # full suite (39 tests)
+pytest                          # full suite (73 tests)
 pytest tests/test_resolver.py   # the resolver is the core; run this after any resolver change
 pytest -k override              # a single area
 pytest tests/test_resolver.py::test_high_confidence_never_loosens_across_the_matrix  # one test
 
 python examples/itsm/demo.py    # all three scenarios + computed metrics
 python examples/itsm/run_clean.py | run_blocked.py | run_override.py  # individual runs
+python examples/per_call/demo.py  # argument-dependent consequences (classifiers + call floors)
+
+pip install -e ".[bench]"                       # optional: AgentDojo, for the replay only
+python bench/agentdojo/replay.py [--write]     # replay benchmark calls; --write regenerates RESULTS.md
 ```
 
 There is no build step, linter config, or CI. `pyproject.toml` sets `pythonpath = ["src"]` for pytest, so tests run against `src/` without an install; the example scripts additionally insert `src/` onto `sys.path` so they run without installing.
@@ -38,6 +42,19 @@ Data flows: **registry → policy → resolver → decision → (execute | queue
 4. **`REFUSE` comes only from policy floors, never from the severity heuristic.** The base table and all auto-modifiers cap at `PROPOSE` (see `AUTO_CEILING` / `bump_capped` in `consequence.py`). This is a deliberate deviation from the naive table (external/irreversible is `propose`, not `refuse`) and is defended in the README. Preserve it: the heuristic proposes, policy refuses.
 
 5. **The override loop treats a rejection as evidence about context** (`override.py`). On `gate.reject(call_id, reason_code)`, it re-examines *downstream* calls in the same trace that shared a linkage key (`target_entity`, `source_record`, `retrieved_context` in a call's `context` dict), re-resolves them as tainted, and re-queues any whose tier tightened — logging each re-examination as its own decision.
+
+### Per-call consequences
+
+A tool's consequence can depend on its arguments, through two declared mechanisms. Both must **fail closed**; keep it that way.
+
+- **Classifier** (`registry.py`, `ToolSpec.consequence_for`): `@consequence(..., classify=fn)` where `fn(arguments, declared) -> Consequence | None` is pure. It runs in `gate.submit` *before* the resolver, so the resolver still receives one `Consequence` and stays pure. `None`, an exception, or an invalid result all mean the declared (worst-case) label is used; `Consequence.basis` (`static` / `arguments` / `fallback`) records which, and the resolver's reason string reports it. The effective consequence is what gets stored on the `Decision`, and the override loop re-resolves against that stored value rather than re-running the classifier.
+- **Call floors** (`policy.py`, `CallFloor`, YAML `floors.calls`): floors matching on one tool's arguments. A condition that cannot be evaluated (missing argument, incomparable type) counts as satisfied. `resolve(..., arguments=None)` therefore applies every call floor on that tool.
+
+`basis` is separate from `source`: a classifier is human-written, so its output is still `source="declared"`. The note below about not building inference into `source` still stands.
+
+### The AgentDojo replay (`bench/agentdojo/`)
+
+`replay.py` resolves AgentDojo's ground-truth calls under several gating rules; `labels.py` holds one consequence label per benchmark tool. **The labels were fixed before the first replay and must not be tuned to improve the numbers** — `RESULTS.md` and the README say so. If a label is genuinely wrong, change it, re-run with `--write`, and record the change and its effect in `RESULTS.md`. The generated block in `RESULTS.md` and the table in the README are copied from an actual run; re-capture both together. `tests/test_bench_agentdojo.py` is skipped when `agentdojo` is not installed (as in CI).
 
 ### Tier ordering
 
