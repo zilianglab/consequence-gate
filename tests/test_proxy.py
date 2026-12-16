@@ -5,6 +5,7 @@ the proxy core. None of this needs the MCP SDK."""
 import asyncio
 
 import pytest
+import yaml
 
 from consequence_gate import (
     AuditLog,
@@ -343,3 +344,44 @@ def test_config_rejects_a_bad_label(tmp_path):
         ProxyConfig.from_dict({"tools": {"read": {**LABEL, "blast_radius": "galaxy"}}})
     with pytest.raises(ValueError, match="needs reversibility"):
         ProxyConfig.from_dict({"tools": {"read": {"blast_radius": "task"}}})
+
+
+# --- label stubs ----------------------------------------------------------------
+
+
+def test_label_stub_lists_only_unlabelled_tools_at_the_worst_case(tmp_path):
+    from consequence_gate.proxy import UNLABELLED, ToolInfo, label_stub
+
+    config = _config(tmp_path)
+    tools = [
+        ToolInfo("read", "Read a thing."),
+        ToolInfo("mystery", "Does\n  something.", hints=("read-only",)),
+    ]
+    stub = label_stub(tools, config)
+    assert "1 of 2 tools have no label" in stub
+    assert "# Does something." in stub and "read-only" in stub
+
+    # What it prints is a valid `tools:` block, and pasting it unedited changes
+    # nothing: the entry is the label an unlabelled tool already gets.
+    pasted = ProxyConfig.from_dict({"tools": yaml.safe_load("tools:\n" + stub)["tools"]})
+    assert list(pasted.labels) == ["mystery"]
+    got, worst = pasted.labels["mystery"], UNLABELLED
+    assert (got.reversibility, got.blast_radius, got.absorbed_by, got.detection_latency) == (
+        worst.reversibility, worst.blast_radius, worst.absorbed_by, worst.detection_latency
+    )
+
+
+def test_label_stub_with_every_keeps_existing_labels(tmp_path):
+    from consequence_gate.proxy import ToolInfo, label_stub
+
+    config = _config(tmp_path)
+    stub = label_stub([ToolInfo("read"), ToolInfo("mystery")], config, every=True)
+    labels = yaml.safe_load("tools:\n" + stub)["tools"]
+    assert set(labels) == {"read", "mystery"}
+    assert labels["read"]["reversibility"] == config.labels["read"].reversibility
+
+
+def test_label_stub_says_so_when_nothing_is_missing(tmp_path):
+    from consequence_gate.proxy import ToolInfo, label_stub
+
+    assert label_stub([ToolInfo("read")], _config(tmp_path)) == "# 0 of 1 tools have no label.\n"

@@ -1,11 +1,28 @@
 [project]
-name = "consequence-gate"
+name = "agent-consequence-gate"  # `consequence-gate` is another project on PyPI
 version = "0.1.0"
 description = "A governance layer that decides whether an agent's tool call is allowed to execute, based on what being wrong would cost."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
+keywords = ["ai-agents", "agent-safety", "tool-calling", "governance", "human-in-the-loop", "mcp"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Security",
+]
 dependencies = ["PyYAML>=6.0"]
+
+[project.urls]
+Homepage = "https://github.com/zilianglab/consequence-gate"
+Walkthrough = "https://zilianglab.github.io/consequence-gate/"
+Issues = "https://github.com/zilianglab/consequence-gate/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
@@ -21,6 +38,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/consequence_gate"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "examples", "bench", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
