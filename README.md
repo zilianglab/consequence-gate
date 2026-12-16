@@ -178,6 +178,7 @@ How it behaves, and where it stops:
 - **An approval is a grant for one exact call.** The agent was already told the call did not run, so approving does not run it behind the agent's back. The agent sends the same call again and that attempt goes through, once. Change one argument and it is a different call.
 - **A tool with no label is held on every call.** Being listed by the server is not a declaration. The server's own tool annotations (`readOnlyHint` and the like) are ignored: they are the server describing itself.
 - **MCP calls carry no confidence, and the gate does not need one.** `confidence` is optional everywhere. Without it a call is resolved on its consequences alone, which is all a high confidence could have bought.
+- **A tool's own failure is passed back and logged as one.** If the server answers with an error result, the agent still receives it, and the audit records the call as failed.
 - **Held calls and the audit trail survive a restart.** Both live in `state_dir` (`approvals.db`, `audit.jsonl`).
 - **A rejection is recorded but re-examines nothing.** The override loop needs linkage keys between calls, and MCP calls do not carry them.
 - **Tools only, stdio only.** Resources and prompts are not passed through, and the upstream must be a stdio server.
@@ -187,6 +188,8 @@ How it behaves, and where it stops:
 pip install -e ".[mcp]"
 consequence-gate mcp --config examples/mcp/gate.yaml     # what an MCP client would launch
 ```
+
+Besides the example server here, the proxy has been run inside Claude Code in front of the reference filesystem server (`@modelcontextprotocol/server-filesystem`): reads were forwarded, a write was held, and after an approval the retried write ran.
 
 The same pieces are available without MCP: `Gate.call` / `await Gate.acall` return the tool's result along with the decision, and `Gate(queue=SqliteApprovalQueue(path))` gives any integration a queue that outlives the process.
 
@@ -235,7 +238,8 @@ Every decision is an append-only record. Because the resolver is pure, the log i
     "blast_radius": "system",
     "absorbed_by": "customer",
     "detection_latency": "days",
-    "source": "declared"
+    "source": "declared",
+    "basis": "static"
   },
   "tier": "refuse",
   "policy_applied": "irreversible-system-out-of-scope",
@@ -414,7 +418,7 @@ Requires Python 3.11+.
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                              # 96 tests; test_resolver.py is the important one
+pytest                              # 97 tests; test_resolver.py is the important one
 python examples/itsm/demo.py        # all three runs + computed metrics
 python examples/per_call/demo.py    # argument-dependent consequences
 ```

@@ -52,7 +52,12 @@ async def serve(config: ProxyConfig) -> None:
         async def forward(name: str, arguments: dict):
             return await upstream.call_tool(name, arguments)
 
-        proxy = GateProxy(config, forward, [t.name for t in tools])
+        proxy = GateProxy(
+            config,
+            forward,
+            [t.name for t in tools],
+            failed=lambda result: bool(getattr(result, "is_error", False)),
+        )
         if proxy.unlabelled_tools:
             print(
                 "consequence-gate: no label for "

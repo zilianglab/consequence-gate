@@ -306,6 +306,20 @@ def test_upstream_failure_is_reported_not_raised(tmp_path):
     assert proxy.gate.audit.all()[-1].success is False
 
 
+def test_an_error_result_is_passed_back_but_audited_as_a_failure(tmp_path):
+    # The upstream answers, and the answer itself says the tool failed (MCP's
+    # `is_error`). The caller still gets that answer; the audit says it failed.
+    proxy, _ = _proxy(tmp_path)
+    proxy.failed = lambda result: result == "read ok"
+    reply = run(proxy.handle("read", {}))
+    assert reply.ran and reply.result == "read ok"
+    assert proxy.gate.audit.all()[-1].success is False
+
+    proxy.failed = lambda result: False
+    assert run(proxy.handle("read", {"again": 1})).ran
+    assert proxy.gate.audit.all()[-1].success is True
+
+
 def test_unknown_tool_is_not_forwarded(tmp_path):
     proxy, upstream = _proxy(tmp_path)
     reply = run(proxy.handle("nope", {}))
