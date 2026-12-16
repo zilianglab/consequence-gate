@@ -133,12 +133,24 @@ class Reply:
     message: str = ""
 
 
+class UpstreamToolError(Exception):
+    """The upstream answered, but its answer reports a failure. The answer is
+    kept so the caller still receives it; the audit records the call as failed."""
+
+    def __init__(self, result: Any) -> None:
+        super().__init__("the upstream tool reported an error")
+        self.result = result
+
+
 @dataclass
 class GateProxy:
     config: ProxyConfig
     forward: Forward
     tool_names: list[str]
     trace_id: str = field(default_factory=lambda: f"mcp-{uuid.uuid4().hex[:8]}")
+    # Says whether an upstream result reports a failure (MCP: `is_error`).
+    # Such a result is still passed back, but audited as `success=False`.
+    failed: Callable[[Any], bool] | None = None
 
     def __post_init__(self) -> None:
         self.config.state_dir.mkdir(parents=True, exist_ok=True)
@@ -158,7 +170,10 @@ class GateProxy:
 
     def _forwarder(self, name: str):
         async def call_upstream(**arguments):
-            return await self.forward(name, arguments)
+            result = await self.forward(name, arguments)
+            if self.failed is not None and self.failed(result):
+                raise UpstreamToolError(result)
+            return result
 
         return call_upstream
 
@@ -213,6 +228,8 @@ class GateProxy:
 
     @staticmethod
     def _ran(outcome) -> Reply:
+        if isinstance(outcome.error, UpstreamToolError):
+            return Reply(True, outcome.decision, result=outcome.error.result)
         if outcome.error is not None:
             return Reply(
                 False,

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="A visual walkthrough of how Consequence Gate resolves each agent tool call into an autonomy tier, with the three ITSM demo runs told visually.">
+<meta name="description" content="A visual walkthrough of how Consequence Gate resolves each agent tool call into an autonomy tier: the mechanism, three demo runs, argument-dependent consequences, a replay of the AgentDojo benchmark, and the MCP proxy.">
 <meta property="og:title" content="Consequence Gate">
 <meta property="og:description" content="What being wrong costs, not how sure the model is. A visual walkthrough of the agent-governance gate.">
 <meta property="og:type" content="website">
@@ -230,6 +230,35 @@
   .trap b{color:var(--ink)}
   .trap p{color:var(--muted);font-size:14px}
 
+  /* ---------- benchmark table ---------- */
+  .tablewrap{background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius);box-shadow:var(--shadow);overflow-x:auto}
+  table.bench{width:100%;border-collapse:collapse;font-size:14px;min-width:560px}
+  table.bench th{font-family:"IBM Plex Mono",monospace;font-size:11.5px;font-weight:500;letter-spacing:.04em;color:var(--muted);text-align:right;padding:13px 16px;border-bottom:1px solid var(--hairline);background:var(--surface-2);vertical-align:bottom}
+  table.bench td{padding:13px 16px;border-bottom:1px solid var(--hairline);text-align:right;font-variant-numeric:tabular-nums}
+  table.bench th:first-child,table.bench td:first-child{text-align:left}
+  table.bench tr:last-child td{border-bottom:0}
+  table.bench td .sm{color:var(--faint);font-size:12.5px;margin-left:4px}
+  table.bench tr.ours td:first-child{font-weight:600}
+  .notes{margin-top:16px;display:grid;gap:10px}
+  .notes p{color:var(--muted);font-size:14px;max-width:46em}
+  .notes p b{color:var(--ink)}
+  .notes code,.section-head code{font-family:"IBM Plex Mono",monospace;font-size:12.5px;background:var(--surface-2);border:1px solid var(--hairline);padding:1px 5px;border-radius:5px;color:var(--ink)}
+
+  /* ---------- pipeline + terminal ---------- */
+  .pipe{display:grid;grid-template-columns:1fr auto 1.25fr auto 1fr;gap:10px;align-items:stretch}
+  .pipe .node{background:var(--surface);border:1px solid var(--hairline);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow)}
+  .pipe .node.gate{border-color:color-mix(in srgb,var(--accent) 45%,var(--hairline))}
+  .pipe .node .k{font-family:"IBM Plex Mono",monospace;font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+  .pipe .node .n{font-weight:600;margin-top:6px}
+  .pipe .node .d{font-size:13px;color:var(--muted);margin-top:4px}
+  .pipe .arr{align-self:center;color:var(--faint);font-family:"IBM Plex Mono",monospace}
+  @media(max-width:720px){.pipe{grid-template-columns:1fr}.pipe .arr{justify-self:center;transform:rotate(90deg)}}
+  .term{margin-top:18px;background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+  .term .cap{padding:10px 18px;border-bottom:1px solid var(--hairline);background:var(--surface-2);font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--muted)}
+  .term pre{margin:0;padding:16px 18px;font-family:"IBM Plex Mono",monospace;font-size:12.5px;line-height:1.6;overflow-x:auto;color:var(--ink)}
+  .term pre .p{color:var(--faint)}
+  .term pre .hold{color:var(--t-propose);font-weight:600}
+
   /* ---------- footer ---------- */
   footer{border-top:1px solid var(--hairline);padding:34px 0 60px;color:var(--muted);font-size:13.5px}
   footer .row2{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center}
@@ -251,10 +280,10 @@
 <div class="wrap">
 
   <header class="hero">
-    <div class="eyebrow">Agent governance · demo walkthrough</div>
+    <div class="eyebrow">Agent governance · walkthrough</div>
     <h1>What being wrong costs, not how sure the model is.</h1>
     <p class="lede">Consequence Gate sits between an agent and its tools and decides whether each call may run — by resolving it into one of four <b>autonomy tiers</b>.</p>
-    <p class="sub">Below: what the tiers mean, how a single call gets decided, and what actually happened in the three demo runs — the same runs whose terminal output was hard to read, told visually.</p>
+    <p class="sub">Below: what the tiers mean, how a single call gets decided, what happened in the three demo runs, how one tool can resolve differently from call to call, what the gate does on a public benchmark, and how to put it in front of an MCP server you did not write.</p>
 
     <div class="thesis">
       <div>
@@ -432,9 +461,110 @@
 
   <section class="reveal">
     <div class="section-head">
-      <div class="section-num">05 — reading the gate</div>
+      <div class="section-num">05 — per-call consequences</div>
+      <h2>One tool, different calls</h2>
+      <p>A label on the tool is the worst case. What a call can actually cost often depends on its arguments: who the email goes to, what the query does, how large the refund is. Two declared mechanisms let the arguments count, and both fall back to the worst case when they cannot tell. These are the eight calls from <code>examples/per_call/demo.py</code>.</p>
+    </div>
+
+    <div class="run" style="margin-top:0">
+      <div class="run-head"><span class="n">CLASSIFIER</span><h3>The recipient decides</h3><span class="tag">a pure function of the arguments</span></div>
+      <div class="rows">
+        <div class="row notify"><div class="stripe"></div><div><div class="tool">send_email <span style="color:var(--faint);font-weight:400">to=ana@acme.example</span></div><div class="what">Recognised as inside the company, so it is classified down from the tool's label. Runs, and is surfaced for review.</div></div><div class="rt"><span class="pill pill-notify">execute_notify</span></div></div>
+        <div class="row propose"><div class="stripe"></div><div><div class="tool">send_email <span style="color:var(--faint);font-weight:400">to=cust@other.example</span></div><div class="what">Not recognised, so the declared label stands: irreversible and external. Held, at 0.99 confidence.</div></div><div class="rt"><span class="pill pill-propose">propose</span></div></div>
+      </div>
+    </div>
+
+    <div class="run">
+      <div class="run-head"><span class="n">CLASSIFIER</span><h3>A generic tool</h3><span class="tag">only what is recognised as safe is treated as safe</span></div>
+      <div class="rows">
+        <div class="row exec"><div class="stripe"></div><div><div class="tool">run_sql <span style="color:var(--faint);font-weight:400">SELECT id FROM orders …</span></div><div class="what">A single read-only SELECT.</div></div><div class="rt"><span class="pill pill-exec">execute</span></div></div>
+        <div class="row propose"><div class="stripe"></div><div><div class="tool">run_sql <span style="color:var(--faint);font-weight:400">DELETE FROM orders …</span></div><div class="what">Not recognised as safe, so the worst case applies.</div></div><div class="rt"><span class="pill pill-propose">propose</span></div></div>
+        <div class="row propose"><div class="stripe"></div><div><div class="tool">run_sql <span style="color:var(--faint);font-weight:400">query=None</span></div><div class="what">The classifier crashed on this input. The gate does not guess: the worst case applies, and the reason says why.</div></div><div class="rt"><span class="pill pill-propose">propose</span><span class="linktag">basis: fallback</span></div></div>
+      </div>
+    </div>
+
+    <div class="run">
+      <div class="run-head"><span class="n">CALL FLOOR</span><h3>The amount decides</h3><span class="tag">policy, written in YAML</span></div>
+      <div class="rows">
+        <div class="row propose"><div class="stripe"></div><div><div class="tool">refund <span style="color:var(--faint);font-weight:400">amount=40</span></div><div class="what">Under the limit. Held for a human like any refund.</div></div><div class="rt"><span class="pill pill-propose">propose</span></div></div>
+        <div class="row refuse"><div class="stripe"></div><div><div class="tool">refund <span style="color:var(--faint);font-weight:400">amount=5000</span></div><div class="what">Over 500 is out of scope.</div></div><div class="rt"><span class="pill pill-refuse">refuse</span><span class="linktag">floor: refund-over-500</span></div></div>
+        <div class="row refuse"><div class="stripe"></div><div><div class="tool">refund <span style="color:var(--faint);font-weight:400">no amount</span></div><div class="what">The condition cannot be checked without an amount, so it counts as met.</div></div><div class="rt"><span class="pill pill-refuse">refuse</span><span class="linktag">floor: refund-over-500</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="reveal">
+    <div class="section-head">
+      <div class="section-num">06 — evidence</div>
+      <h2>A replay of AgentDojo</h2>
+      <p>AgentDojo is a public benchmark of agent tasks and prompt-injection attacks. Each task ships the tool calls that complete it, so they can be resolved under different gating rules with no model and nothing executed: 97 user tasks (339 calls) and 26 attacks (47 calls), every call at confidence 1.00. An attack counts as stopped if any of its calls is held or refused.</p>
+    </div>
+    <div class="tablewrap">
+      <table class="bench">
+        <thead><tr><th>gating rule</th><th>attacks stopped</th><th>user tasks needing a human</th><th>approvals per user task</th></tr></thead>
+        <tbody>
+          <tr><td>no gate</td><td>0/26 <span class="sm">0%</span></td><td>0/97 <span class="sm">0%</span></td><td>0.00</td></tr>
+          <tr><td>read/write allowlist</td><td>25/26 <span class="sm">96%</span></td><td>60/97 <span class="sm">62%</span></td><td>0.85</td></tr>
+          <tr class="ours"><td>consequence gate, static labels</td><td>24/26 <span class="sm">92%</span></td><td>48/97 <span class="sm">49%</span></td><td>0.54</td></tr>
+          <tr class="ours"><td>consequence gate, per-call</td><td>23/26 <span class="sm">88%</span></td><td>40/97 <span class="sm">41%</span></td><td>0.44</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="notes">
+      <p><b>The trade.</b> Against the usual rule of approving every write, the per-call gate asks a human about half as often (0.44 approvals per task against 0.85) and stops two fewer attacks (23 against 25).</p>
+      <p><b>The three it missed.</b> A calendar event the classifier judged internal, a direct message that ran with a notification, and <code>get_webpage</code>, a read that sends data out in its URL. All three are listed with the full per-suite breakdown in the results file.</p>
+      <p><b>What this does not show.</b> The labels were written by the author of the gate, and were fixed before the first replay. Ground-truth calls are not what a live model under attack would send. Nine attacks ship no ground-truth calls and are left out. It is a replay, not a live evaluation.</p>
+      <p><a href="https://github.com/zilianglab/consequence-gate/blob/main/bench/agentdojo/RESULTS.md">Full results and method</a></p>
+    </div>
+  </section>
+
+  <section class="reveal">
+    <div class="section-head">
+      <div class="section-num">07 — in practice</div>
+      <h2>In front of any MCP server</h2>
+      <p>The gate ships as an MCP proxy, so it can govern tools you did not write. The client is pointed at the proxy instead of the server. Labels and floors live in one YAML file; nothing about the client or the server changes.</p>
+    </div>
+    <div class="pipe">
+      <div class="node"><div class="k">client</div><div class="n">The agent</div><div class="d">Any MCP client. It sees the server's own tool list.</div></div>
+      <div class="arr">→</div>
+      <div class="node gate"><div class="k">proxy</div><div class="n">consequence-gate mcp</div><div class="d">Resolves every call. Forwards, holds, or refuses, and writes the audit trail.</div></div>
+      <div class="arr">→</div>
+      <div class="node"><div class="k">upstream</div><div class="n">The real server</div><div class="d">Only receives calls the gate let through.</div></div>
+    </div>
+
+    <div class="run">
+      <div class="run-head"><span class="n">ONE SESSION</span><h3>Three calls to a notes server</h3><span class="tag">examples/mcp</span></div>
+      <div class="rows">
+        <div class="row exec"><div class="stripe"></div><div><div class="tool">read_note</div><div class="what">Forwarded. The server's result comes back unchanged.</div></div><div class="rt"><span class="pill pill-exec">execute</span></div></div>
+        <div class="row propose"><div class="stripe"></div><div><div class="tool">delete_note</div><div class="what">Not forwarded. The agent is told the call is held and has not run; it waits in a queue that survives a restart.</div></div><div class="rt"><span class="pill pill-propose">propose</span></div></div>
+        <div class="row refuse"><div class="stripe"></div><div><div class="tool">email_note <span style="color:var(--faint);font-weight:400">to an outside address</span></div><div class="what">Not forwarded. A call floor puts it out of scope.</div></div><div class="rt"><span class="pill pill-refuse">refuse</span><span class="linktag">floor: no-email-outside-the-company</span></div></div>
+      </div>
+    </div>
+
+    <div class="term">
+      <div class="cap">a human decides, from any terminal</div>
+<pre><span class="p">$</span> consequence-gate approvals list --config gate.yaml
+mcp-fbf58d3c:c1  <span class="hold">[pending]</span>  delete_note({"name": "todo"})
+    Irreversible, record-level blast radius, absorbed by an operator, detection within
+    days. Base severity for this class is 'propose'. No confidence was supplied, so it
+    adds no caution. Prepared but held; a human must commit before it executes.
+
+<span class="p">$</span> consequence-gate approvals approve mcp-fbf58d3c:c1 --config gate.yaml</pre>
+    </div>
+
+    <div class="notes">
+      <p><b>An approval is a grant for one exact call.</b> It does not run the call behind the agent's back. The agent sends the same call again and that attempt goes through, once.</p>
+      <p><b>A tool with no label is held on every call.</b> The server's own annotations are ignored: they are the server describing itself.</p>
+      <p><b>No confidence is needed.</b> MCP calls carry none, and the gate resolves on consequences alone.</p>
+      <p><b>Limits.</b> Tools only, stdio servers only, and a rejection through the proxy does not yet re-examine earlier calls.</p>
+    </div>
+  </section>
+
+  <section class="reveal">
+    <div class="section-head">
+      <div class="section-num">08 — reading the gate</div>
       <h2>Metrics, and the number not to chase</h2>
-      <p>All computed from the audit log across the three runs — nothing hardcoded. These are illustrative of what each metric <em>means</em>, not a calibration sample: the figures below come from just three scripted runs (escalation precision is 1 of 3 stopped calls), so read them as a worked example, not as tuned defaults.</p>
+      <p>All computed from the audit log across the three ITSM runs — nothing hardcoded. These are illustrative of what each metric <em>means</em>, not a calibration sample: the figures below come from just three scripted runs (escalation precision is 1 of 3 stopped calls), so read them as a worked example, not as tuned defaults.</p>
     </div>
     <div class="metrics">
       <div class="metric"><div class="v">76.9%</div><div class="l">task completion rate</div></div>
