@@ -10,13 +10,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, get_args
 
 Reversibility = Literal["reversible", "costly", "irreversible"]
 BlastRadius = Literal["task", "record", "system", "external"]
 AbsorbedBy = Literal["agent", "operator", "customer", "regulator"]
 DetectionLatency = Literal["immediate", "hours", "days", "unbounded"]
 Source = Literal["declared", "inferred", "policy"]
+# Where *this call's* classification came from: the tool's static label, a
+# declared classifier reading the call's arguments, or the static label used
+# because that classifier could not classify the call.
+Basis = Literal["static", "arguments", "fallback"]
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,18 @@ class Consequence:
     detection_latency: DetectionLatency
     notes: str = ""  # why it was classified this way
     source: Source = "declared"
+    basis: Basis = "static"
+
+    def is_valid(self) -> bool:
+        """True if every property holds one of its allowed values. The types
+        above are not enforced at runtime, and a classifier is user code, so
+        the registry checks its output before the resolver sees it."""
+        return (
+            self.reversibility in get_args(Reversibility)
+            and self.blast_radius in get_args(BlastRadius)
+            and self.absorbed_by in get_args(AbsorbedBy)
+            and self.detection_latency in get_args(DetectionLatency)
+        )
 
 
 class Tier(StrEnum):

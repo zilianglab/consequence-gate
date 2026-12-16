@@ -9,6 +9,7 @@ dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]
+bench = ["agentdojo>=0.1.35"]  # only for bench/agentdojo/replay.py
 
 [build-system]
 requires = ["hatchling"]
