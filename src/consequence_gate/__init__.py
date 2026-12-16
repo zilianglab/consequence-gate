@@ -16,12 +16,14 @@ Public surface:
 
 from .audit import AuditEntry, AuditLog, Decision, StepClock, SystemClock
 from .consequence import Consequence, Tier
-from .gate import Gate, ProposedCall, gate
+from .gate import ApprovalQueue, CallResult, Gate, ProposedCall, gate
 from .metrics import Metrics, compute
 from .override import REASON_CODES, OverrideHandler
 from .policy import CallFloor, ClassFloor, Policy
+from .proxy import GateProxy, ProxyConfig
 from .registry import Classifier, Registry, ToolSpec, consequence
 from .resolver import Resolution, base_severity, resolve
+from .store import SqliteApprovalQueue
 
 __all__ = [
     "gate",
@@ -30,6 +32,11 @@ __all__ = [
     "Consequence",
     "Tier",
     "ProposedCall",
+    "CallResult",
+    "ApprovalQueue",
+    "SqliteApprovalQueue",
+    "GateProxy",
+    "ProxyConfig",
     "Decision",
     "AuditEntry",
     "AuditLog",

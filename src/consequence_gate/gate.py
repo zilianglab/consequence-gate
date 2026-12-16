@@ -8,16 +8,17 @@ is the gate's concern -- only what happens once it has chosen.
 
 from __future__ import annotations
 
+import inspect
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 from .audit import AuditLog, Decision, StepClock
 from .consequence import Tier
 from .override import OverrideHandler, REASON_CODES
 from .policy import Policy, as_policy
-from .registry import Registry
-from .resolver import resolve
+from .registry import Registry, ToolSpec
+from .resolver import Resolution, resolve
 
 
 @dataclass(frozen=True)
@@ -29,14 +30,46 @@ class ProposedCall:
 
     tool: str
     arguments: dict
-    confidence: float
+    confidence: float | None
     trace_id: str
     call_id: str
     context: dict = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class CallResult:
+    """What `Gate.call` hands back: the decision, plus what the tool returned
+    if it ran. `error` is the exception the tool raised, if any; the gate
+    records the failure and returns it here rather than raising it."""
+
+    decision: Decision
+    value: Any = None
+    error: Exception | None = None
+
+    @property
+    def executed(self) -> bool:
+        return self.decision.outcome == "executed"
+
+
+@dataclass(frozen=True)
+class _Resolved:
+    spec: ToolSpec
+    call_id: str
+    context: dict
+    consequence: Any
+    res: Resolution
+    gate_overhead_ms: float
+
+    @property
+    def runs(self) -> bool:
+        return self.res.tier in (Tier.EXECUTE, Tier.EXECUTE_NOTIFY)
+
+
 class ApprovalQueue:
     """Holds calls resolved to PROPOSE until a human commits or rejects them.
+
+    This one lives in memory. `store.SqliteApprovalQueue` has the same four
+    methods and survives a restart; pass either to `Gate(queue=...)`.
 
     A CLI prompt is one decider; a scripted dict of decisions is another (used
     by the demos so they run end-to-end and print a stable transcript). No web
@@ -67,12 +100,13 @@ class Gate:
         audit: AuditLog | None = None,
         clock=None,
         confidence_penalty: float = 0.35,
+        queue=None,
     ) -> None:
         self.registry = registry if registry is not None else Registry()
         self.policy = as_policy(policy)
         self.audit = audit if audit is not None else AuditLog()
         self.clock = clock if clock is not None else StepClock()
-        self.queue = ApprovalQueue()
+        self.queue = queue if queue is not None else ApprovalQueue()
         self.override = OverrideHandler(
             audit=self.audit,
             policy=self.policy,
@@ -95,11 +129,68 @@ class Gate:
         trace_id: str,
         tool: str,
         arguments: dict,
-        confidence: float,
+        confidence: float | None = None,
         *,
         context: dict | None = None,
         call_id: str | None = None,
     ) -> Decision:
+        """Resolve a proposed call and act on it. Returns the decision only; use
+        `call` when the caller also needs what the tool returned."""
+        return self.call(
+            trace_id, tool, arguments, confidence, context=context, call_id=call_id
+        ).decision
+
+    def call(
+        self,
+        trace_id: str,
+        tool: str,
+        arguments: dict,
+        confidence: float | None = None,
+        *,
+        context: dict | None = None,
+        call_id: str | None = None,
+    ) -> CallResult:
+        """Like `submit`, and also returns the tool's return value (or the
+        exception it raised) when the call was allowed to execute."""
+        r = self._resolve(trace_id, tool, arguments, confidence, context, call_id)
+        if inspect.iscoroutinefunction(r.spec.fn):
+            raise TypeError(f"tool {tool!r} is async; use `await gate.acall(...)`")
+        value, error, tool_ms = None, None, None
+        if r.runs:
+            t1 = time.perf_counter()
+            try:
+                value = r.spec.fn(**arguments)
+            except Exception as exc:
+                error = exc
+            tool_ms = (time.perf_counter() - t1) * 1000.0
+        return self._finish(r, trace_id, tool, arguments, confidence, value, error, tool_ms)
+
+    async def acall(
+        self,
+        trace_id: str,
+        tool: str,
+        arguments: dict,
+        confidence: float | None = None,
+        *,
+        context: dict | None = None,
+        call_id: str | None = None,
+    ) -> CallResult:
+        """`call` for an event loop: the tool may be a coroutine function. The
+        resolution itself is still synchronous and pure."""
+        r = self._resolve(trace_id, tool, arguments, confidence, context, call_id)
+        value, error, tool_ms = None, None, None
+        if r.runs:
+            t1 = time.perf_counter()
+            try:
+                value = r.spec.fn(**arguments)
+                if inspect.isawaitable(value):
+                    value = await value
+            except Exception as exc:
+                error = exc
+            tool_ms = (time.perf_counter() - t1) * 1000.0
+        return self._finish(r, trace_id, tool, arguments, confidence, value, error, tool_ms)
+
+    def _resolve(self, trace_id, tool, arguments, confidence, context, call_id) -> _Resolved:
         spec = self.registry.get(tool)
         call_id = call_id or self._next_call_id(trace_id)
         context = context or {}
@@ -110,49 +201,42 @@ class Gate:
             tool, consequence, confidence, self.policy, context, arguments=arguments
         )
         gate_overhead_ms = (time.perf_counter() - t0) * 1000.0
+        return _Resolved(spec, call_id, context, consequence, res, gate_overhead_ms)
 
-        tool_ms: float | None = None
-        success: bool | None = None
-        outcome: str
-
-        if res.tier in (Tier.EXECUTE, Tier.EXECUTE_NOTIFY):
-            t1 = time.perf_counter()
-            try:
-                spec.fn(**arguments)
-                success = True
-            except Exception:
-                success = False
-            tool_ms = (time.perf_counter() - t1) * 1000.0
-            outcome = "executed"
-        elif res.tier is Tier.PROPOSE:
-            outcome = "queued"
+    def _finish(
+        self, r: _Resolved, trace_id, tool, arguments, confidence, value, error, tool_ms
+    ) -> CallResult:
+        if r.runs:
+            outcome, success = "executed", error is None
+        elif r.res.tier is Tier.PROPOSE:
+            outcome, success = "queued", None
         else:  # REFUSE
-            outcome = "refused"
+            outcome, success = "refused", None
 
         decision = Decision(
             trace_id=trace_id,
-            call_id=call_id,
+            call_id=r.call_id,
             tool=tool,
             arguments=arguments,
             confidence=confidence,
-            consequence=consequence,
-            tier=res.tier,
-            reason=res.reason,
-            policy_applied=res.policy_applied,
+            consequence=r.consequence,
+            tier=r.res.tier,
+            reason=r.res.reason,
+            policy_applied=r.res.policy_applied,
             timestamp=self.clock.now(),
             outcome=outcome,
         )
         self.audit.record(
             decision,
-            context=context,
-            cost=spec.cost,
-            gate_overhead_ms=gate_overhead_ms,
+            context=r.context,
+            cost=r.spec.cost,
+            gate_overhead_ms=r.gate_overhead_ms,
             tool_ms=tool_ms,
             success=success,
         )
         if outcome == "queued":
             self.queue.enqueue(decision)
-        return decision
+        return CallResult(decision=decision, value=value, error=error)
 
     def run(self, calls) -> list[Decision]:
         """Drive an iterable of ProposedCall through the gate in order."""
@@ -177,15 +261,40 @@ class Gate:
 
     def approve(self, call_id: str) -> Decision:
         """A human commits a queued call: execute it and log the commit."""
+        return self.commit(call_id).decision
+
+    def commit(self, call_id: str) -> CallResult:
+        """`approve`, also returning what the tool returned or raised."""
         queued = self.queue.pop(call_id)
         spec = self.registry.get(queued.tool)
+        if inspect.iscoroutinefunction(spec.fn):
+            self.queue.enqueue(queued)
+            raise TypeError(f"tool {queued.tool!r} is async; use `await gate.acommit(...)`")
+        value, error = None, None
         t1 = time.perf_counter()
-        success = True
         try:
-            spec.fn(**queued.arguments)
-        except Exception:
-            success = False
+            value = spec.fn(**queued.arguments)
+        except Exception as exc:
+            error = exc
         tool_ms = (time.perf_counter() - t1) * 1000.0
+        return self._committed(queued, spec, value, error, tool_ms)
+
+    async def acommit(self, call_id: str) -> CallResult:
+        """`commit` for an event loop: the tool may be a coroutine function."""
+        queued = self.queue.pop(call_id)
+        spec = self.registry.get(queued.tool)
+        value, error = None, None
+        t1 = time.perf_counter()
+        try:
+            value = spec.fn(**queued.arguments)
+            if inspect.isawaitable(value):
+                value = await value
+        except Exception as exc:
+            error = exc
+        tool_ms = (time.perf_counter() - t1) * 1000.0
+        return self._committed(queued, spec, value, error, tool_ms)
+
+    def _committed(self, queued: Decision, spec: ToolSpec, value, error, tool_ms) -> CallResult:
         committed = _replace(
             queued,
             call_id=f"{queued.call_id}:approved",
@@ -193,8 +302,10 @@ class Gate:
             timestamp=self.clock.now(),
             outcome="executed",
         )
-        self.audit.record(committed, cost=spec.cost, tool_ms=tool_ms, success=success)
-        return committed
+        self.audit.record(
+            committed, cost=spec.cost, tool_ms=tool_ms, success=error is None
+        )
+        return CallResult(decision=committed, value=value, error=error)
 
     def reject(self, call_id: str, reason_code: str, note: str = "") -> list[Decision]:
         """A human rejects a queued call. Records the rejection, then re-examines
@@ -248,6 +359,7 @@ def gate(
     audit: AuditLog | None = None,
     clock=None,
     confidence_penalty: float = 0.35,
+    queue=None,
 ) -> Gate:
     """Wrap an existing agent loop in a gate.
 
@@ -264,6 +376,7 @@ def gate(
         audit=audit,
         clock=clock,
         confidence_penalty=confidence_penalty,
+        queue=queue,
     )
     if agent is not None:
         g.run(agent)

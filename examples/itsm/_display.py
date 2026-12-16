@@ -21,9 +21,10 @@ _GLYPH = {
 def show(decision: Decision, *, indent: int = 0) -> None:
     pad = " " * indent
     glyph = _GLYPH.get(decision.outcome or "", "?")
+    conf = "none" if decision.confidence is None else f"{decision.confidence:.2f}"
     head = (
         f"{pad}[{glyph}] {decision.tier.value:<14} {decision.tool}"
-        f"({_args(decision.arguments)})  conf={decision.confidence:.2f}"
+        f"({_args(decision.arguments)})  conf={conf}"
     )
     print(head)
     wrapped = textwrap.fill(

@@ -14,7 +14,7 @@ Requires Python 3.11+ (`StrEnum`, PEP 604 unions).
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"        # editable install + pytest
 
-pytest                          # full suite (73 tests)
+pytest                          # full suite (96 tests; 5 more need the bench/mcp extras)
 pytest tests/test_resolver.py   # the resolver is the core; run this after any resolver change
 pytest -k override              # a single area
 pytest tests/test_resolver.py::test_high_confidence_never_loosens_across_the_matrix  # one test
@@ -25,9 +25,13 @@ python examples/per_call/demo.py  # argument-dependent consequences (classifiers
 
 pip install -e ".[bench]"                       # optional: AgentDojo, for the replay only
 python bench/agentdojo/replay.py [--write]     # replay benchmark calls; --write regenerates RESULTS.md
+
+pip install -e ".[mcp]"                         # optional: MCP SDK, for the proxy only
+consequence-gate mcp --config examples/mcp/gate.yaml         # run the MCP proxy over stdio
+consequence-gate approvals list --config examples/mcp/gate.yaml
 ```
 
-There is no build step, linter config, or CI. `pyproject.toml` sets `pythonpath = ["src"]` for pytest, so tests run against `src/` without an install; the example scripts additionally insert `src/` onto `sys.path` so they run without installing.
+There is no build step or linter config. CI (`.github/workflows/tests.yml`) runs pytest on 3.11-3.13. `pyproject.toml` sets `pythonpath = ["src"]` for pytest, so tests run against `src/` without an install; the example scripts additionally insert `src/` onto `sys.path` so they run without installing.
 
 ## Architecture
 
@@ -51,6 +55,14 @@ A tool's consequence can depend on its arguments, through two declared mechanism
 - **Call floors** (`policy.py`, `CallFloor`, YAML `floors.calls`): floors matching on one tool's arguments. A condition that cannot be evaluated (missing argument, incomparable type) counts as satisfied. `resolve(..., arguments=None)` therefore applies every call floor on that tool.
 
 `basis` is separate from `source`: a classifier is human-written, so its output is still `source="declared"`. The note below about not building inference into `source` still stands.
+
+### Integration surface: results, async, persistence, MCP
+
+- `Gate.submit` returns a `Decision` only. `Gate.call` / `await Gate.acall` return a `CallResult(decision, value, error)`; a tool's exception is recorded (`success=False`) and returned, never raised. `commit` / `acommit` are the same for `approve`. An async tool through the sync API raises `TypeError`.
+- **Confidence is optional** (`None`). `None` means "no signal", not "low": no bump, and the reason says so. Never treat `None` as below threshold.
+- `Gate(queue=...)` accepts anything with `enqueue` / `pending` / `pop` / `__contains__`. `store.SqliteApprovalQueue` is the persistent one; `pop` marks a row done rather than deleting it. `AuditLog(path, resume=True)` appends to an existing file; without `resume` it truncates (the demos rely on that).
+- `proxy.GateProxy` (no MCP imports) gates remote tools given a `forward(name, arguments)` coroutine. An approval is a **one-time grant for the exact (tool, arguments)**: a human records a verdict in the SQLite queue from another process (`consequence-gate approvals ...`), and the caller's identical retry is what executes. Unlabelled tools get `proxy.UNLABELLED` (worst case, held). Keep both fail-closed.
+- `mcp_proxy.py` is the only module that imports the MCP SDK (lazily; it is the optional `mcp` extra, written against SDK 2.x: `Server(on_list_tools=, on_call_tool=)`, `Client(StdioServerParameters)`). `tests/test_mcp_proxy.py` runs the proxy end to end over stdio against `examples/mcp/notes_server.py` and is skipped without the extra.
 
 ### The AgentDojo replay (`bench/agentdojo/`)
 

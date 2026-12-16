@@ -130,7 +130,7 @@ _OUTCOME_PHRASE = {
 def resolve(
     tool: str,
     consequence: Consequence,
-    confidence: float,
+    confidence: float | None,
     policy: Policy,
     context: dict | None = None,
     *,
@@ -138,7 +138,11 @@ def resolve(
 ) -> Resolution:
     """`consequence` is the consequence of *this call* -- for a tool with an
     argument classifier, what `ToolSpec.consequence_for(arguments)` returned.
-    `arguments` is read only by policy floors that match on them."""
+    `arguments` is read only by policy floors that match on them.
+
+    `confidence` may be None when the caller has no confidence signal. That is
+    not treated as low confidence: the call is resolved on its consequences
+    alone, which is all a high confidence could have bought it anyway."""
     ctx = context or {}
     threshold = policy.confidence_threshold
     c = consequence
@@ -165,7 +169,7 @@ def resolve(
         apply_bump("unbounded detection latency")
     if c.absorbed_by in ("customer", "regulator"):
         apply_bump(f"{_ABSORB_PHRASE[c.absorbed_by]} absorbs the cost")
-    low_confidence = confidence < threshold
+    low_confidence = confidence is not None and confidence < threshold
     if low_confidence:
         apply_bump(f"confidence {confidence:.2f} is below the {threshold:.2f} threshold")
 
@@ -204,7 +208,7 @@ def _build_reason(
     bumps: list[str],
     capped: bool,
     low_confidence: bool,
-    confidence: float,
+    confidence: float | None,
     threshold: float,
     taint: dict | None,
     floor: Tier | None,
@@ -241,7 +245,9 @@ def _build_reason(
         )
         parts.append(f"Raised one tier for {joined}{cap_note}.")
 
-    if not low_confidence:
+    if confidence is None:
+        parts.append("No confidence was supplied, so it adds no caution.")
+    elif not low_confidence:
         parts.append(
             f"Confidence {confidence:.2f} is at or above the {threshold:.2f} "
             f"threshold, so it adds no caution."
