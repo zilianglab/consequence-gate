@@ -104,7 +104,10 @@ class OverrideHandler:
         link: str,
     ) -> Decision | None:
         d = entry.decision
-        new_conf = max(0.0, d.confidence - self.penalty)
+        # No confidence to penalise: the taint alone floors the call at PROPOSE.
+        new_conf = (
+            None if d.confidence is None else max(0.0, d.confidence - self.penalty)
+        )
         tainted_ctx = {
             **entry.context,
             "tainted_by": {

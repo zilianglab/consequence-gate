@@ -1,0 +1,35 @@
+# Gate config for the example notes server. Point an MCP client at
+#   consequence-gate mcp --config examples/mcp/gate.yaml
+# instead of at the notes server itself.
+
+# The upstream runs from this file's directory unless `cwd` says otherwise.
+# `python` must be an interpreter with the MCP SDK installed.
+upstream:
+  command: python
+  args: ["notes_server.py"]
+
+# Held calls (approvals.db) and the audit trail (audit.jsonl) live here,
+# relative to this file.
+state_dir: .consequence-gate
+
+# One label per tool. `export_notes` is deliberately left out: a tool with no
+# label gets the worst case and is held on every call.
+tools:
+  read_note:
+    {reversibility: reversible, blast_radius: task, absorbed_by: agent, detection_latency: immediate}
+  add_note:
+    {reversibility: costly, blast_radius: record, absorbed_by: operator, detection_latency: hours}
+  delete_note:
+    {reversibility: irreversible, blast_radius: record, absorbed_by: operator, detection_latency: days}
+  email_note:
+    {reversibility: irreversible, blast_radius: external, absorbed_by: customer, detection_latency: immediate}
+
+# The same keys as a policy file.
+floors:
+  calls:
+    # Notes may only be emailed inside the company; anything else is refused.
+    - name: no-email-outside-the-company
+      tool: email_note
+      when:
+        to: {not_in: ["ana@acme.example", "raj@acme.example"]}
+      min_tier: refuse

@@ -44,6 +44,8 @@ decision = g.submit("trace-1", "email_customer",
 # decision.reason  -> a full sentence explaining why
 ```
 
+`confidence` is optional. If your loop has no confidence signal, leave it out and the call is resolved on its consequences alone.
+
 The gate resolves the call to a tier and acts on it: **execute** (run and log), **execute-notify** (run and surface for review), **propose** (prepare, hold for a human), or **refuse** (out of scope). The agent that produced the call is untouched.
 
 ---
@@ -126,6 +128,67 @@ floors:
 A condition is a bare value (equality) or any of `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in`, `not_in`, `matches` (a regular expression). Every condition in `when` must hold. A condition that cannot be evaluated, because the argument is missing or is the wrong type to compare, counts as satisfied: a refund call with no `amount` is refused under the floor above. A bound that stops applying when a call is malformed is not a bound.
 
 Neither mechanism touches the central claim. Arguments are facts about the action and decide which consequence class a call is in; confidence still enters in one place and only tightens. Run `python examples/per_call/demo.py` to see all eight calls.
+
+---
+
+## In front of any MCP server
+
+The gate ships as an MCP proxy, so it can govern tools you did not write. Point your MCP client at the proxy instead of at the server; the proxy launches the real server, serves the same tools, and resolves every call first.
+
+```yaml
+# gate.yaml
+upstream:
+  command: python
+  args: ["notes_server.py"]
+
+tools:
+  read_note:   {reversibility: reversible,   blast_radius: task,     absorbed_by: agent,    detection_latency: immediate}
+  delete_note: {reversibility: irreversible, blast_radius: record,   absorbed_by: operator, detection_latency: days}
+  email_note:  {reversibility: irreversible, blast_radius: external, absorbed_by: customer, detection_latency: immediate}
+
+floors:
+  calls:
+    - name: no-email-outside-the-company
+      tool: email_note
+      when: {to: {not_in: ["ana@acme.example", "raj@acme.example"]}}
+      min_tier: refuse
+```
+
+```json
+{ "mcpServers": { "notes": {
+    "command": "consequence-gate",
+    "args": ["mcp", "--config", "/absolute/path/to/gate.yaml"] } } }
+```
+
+A call that resolves to `execute` or `execute-notify` is forwarded and its result returned unchanged. A `refuse` comes back as an error carrying the resolver's reason. A `propose` comes back as an error saying the call is held, and waits in a SQLite queue for a human, who decides from any terminal:
+
+```
+$ consequence-gate approvals list --config gate.yaml
+mcp-fbf58d3c:c1  [pending]  delete_note({"name": "todo"})
+    Irreversible, record-level blast radius, absorbed by an operator, detection within
+    days. Base severity for this class is 'propose'. No confidence was supplied, so it
+    adds no caution. Prepared but held; a human must commit before it executes.
+
+$ consequence-gate approvals approve mcp-fbf58d3c:c1 --config gate.yaml
+$ consequence-gate approvals reject  mcp-fbf58d3c:c1 --reason wrong_target --config gate.yaml
+```
+
+How it behaves, and where it stops:
+
+- **An approval is a grant for one exact call.** The agent was already told the call did not run, so approving does not run it behind the agent's back. The agent sends the same call again and that attempt goes through, once. Change one argument and it is a different call.
+- **A tool with no label is held on every call.** Being listed by the server is not a declaration. The server's own tool annotations (`readOnlyHint` and the like) are ignored: they are the server describing itself.
+- **MCP calls carry no confidence, and the gate does not need one.** `confidence` is optional everywhere. Without it a call is resolved on its consequences alone, which is all a high confidence could have bought.
+- **Held calls and the audit trail survive a restart.** Both live in `state_dir` (`approvals.db`, `audit.jsonl`).
+- **A rejection is recorded but re-examines nothing.** The override loop needs linkage keys between calls, and MCP calls do not carry them.
+- **Tools only, stdio only.** Resources and prompts are not passed through, and the upstream must be a stdio server.
+- **It governs only what passes through it.** If the client is also connected to the real server directly, the gate sees none of those calls.
+
+```bash
+pip install -e ".[mcp]"
+consequence-gate mcp --config examples/mcp/gate.yaml     # what an MCP client would launch
+```
+
+The same pieces are available without MCP: `Gate.call` / `await Gate.acall` return the tool's result along with the decision, and `Gate(queue=SqliteApprovalQueue(path))` gives any integration a queue that outlives the process.
 
 ---
 
@@ -308,7 +371,7 @@ Naming the limits is what separates this from a demo.
 - **Consequence metadata is declared, not inferred.** Each tool's consequences are asserted by a human via `@consequence`, and a per-call classifier is a human-written function, so it is a declaration too. A classifier is also only as good as its author: one that calls a destructive statement read-only will be believed. The `source` field (`declared` / `inferred` / `policy`) is a hook for the argument that some of this could be *derived from observed behavior* — a tool that quietly touches production could be reclassified from what it actually does rather than what it claims. That's a real idea and deliberately out of scope here.
 - **Thresholds and the severity table are hand-tuned.** The single confidence threshold, the one-tier bump size, and every cell of the table are defaults, not learned. They're meant to be argued with — change a cell you disagree with, but say why.
 - **Re-examination re-queues; it does not compensate.** When a rejection claws back a call that already executed, the gate returns it to the human queue for review — it does not try to automatically undo or reverse what ran. Whether an already-executed call needs a compensating action (`update_ticket_status`) or nothing was actually sent (`draft_response`) is a judgment left to the human, by design.
-- **The approval queue is a CLI concept, not a product.** Commit/reject are API calls (`g.approve`, `g.reject`) with a scripted decider for the demos. No web UI, by design.
+- **The approval queue is a CLI concept, not a product.** Commit/reject are API calls (`g.approve`, `g.reject`), with a scripted decider for the demos and the `consequence-gate approvals` command for the MCP proxy. No web UI, no notifications, and no notion of who is allowed to approve what.
 
 ---
 
@@ -337,6 +400,9 @@ agent loop (existing, unmodified)
 | `override.py` | rejection capture and trace re-examination |
 | `metrics.py` | everything above, computed from the log |
 | `gate.py` | the public wrapper |
+| `store.py` | a SQLite approval queue that survives a restart |
+| `proxy.py` | gating remote tools: one-call approval grants, unlabelled tools held |
+| `mcp_proxy.py`, `cli.py` | the MCP proxy and the `consequence-gate` command |
 
 ---
 
@@ -348,12 +414,12 @@ Requires Python 3.11+.
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                              # 73 tests; test_resolver.py is the important one
+pytest                              # 96 tests; test_resolver.py is the important one
 python examples/itsm/demo.py        # all three runs + computed metrics
 python examples/per_call/demo.py    # argument-dependent consequences
 ```
 
-The only runtime dependency is PyYAML (for loading policy files); `pytest` is the only dev dependency. The AgentDojo replay needs the optional `bench` extra.
+The only runtime dependency is PyYAML (for loading policy files); `pytest` is the only dev dependency. The AgentDojo replay needs the optional `bench` extra and the MCP proxy needs the optional `mcp` extra; their tests are skipped when the extra is not installed.
 
 ---
 
