@@ -105,7 +105,10 @@ class Gate:
         context = context or {}
 
         t0 = time.perf_counter()
-        res = resolve(tool, spec.consequence, confidence, self.policy, context)
+        consequence = spec.consequence_for(arguments)
+        res = resolve(
+            tool, consequence, confidence, self.policy, context, arguments=arguments
+        )
         gate_overhead_ms = (time.perf_counter() - t0) * 1000.0
 
         tool_ms: float | None = None
@@ -132,7 +135,7 @@ class Gate:
             tool=tool,
             arguments=arguments,
             confidence=confidence,
-            consequence=spec.consequence,
+            consequence=consequence,
             tier=res.tier,
             reason=res.reason,
             policy_applied=res.policy_applied,

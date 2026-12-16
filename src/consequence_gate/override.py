@@ -113,7 +113,16 @@ class OverrideHandler:
                 "shared": link,
             },
         }
-        res = resolve(d.tool, d.consequence, new_conf, self.policy, tainted_ctx)
+        # d.consequence is the per-call consequence recorded at submit time, so
+        # a re-examination judges the call on the same classification.
+        res = resolve(
+            d.tool,
+            d.consequence,
+            new_conf,
+            self.policy,
+            tainted_ctx,
+            arguments=d.arguments,
+        )
         if rank(res.tier) <= rank(d.tier):
             return None  # not tightened; nothing to pull back
 

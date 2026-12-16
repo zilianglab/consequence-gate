@@ -19,8 +19,8 @@ from .consequence import Consequence, Tier
 from .gate import Gate, ProposedCall, gate
 from .metrics import Metrics, compute
 from .override import REASON_CODES, OverrideHandler
-from .policy import ClassFloor, Policy
-from .registry import Registry, ToolSpec, consequence
+from .policy import CallFloor, ClassFloor, Policy
+from .registry import Classifier, Registry, ToolSpec, consequence
 from .resolver import Resolution, base_severity, resolve
 
 __all__ = [
@@ -37,6 +37,8 @@ __all__ = [
     "SystemClock",
     "Policy",
     "ClassFloor",
+    "CallFloor",
+    "Classifier",
     "Registry",
     "ToolSpec",
     "resolve",

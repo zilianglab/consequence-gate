@@ -14,8 +14,14 @@ Resolution proceeds in a fixed, documented order:
                               PROPOSE. They never loosen and never refuse.
   3. Taint                 -- if this call shares context with one a human just
                               rejected, floor it at PROPOSE (held for review).
-  4. Policy floor          -- the strictest floor for this tool/class wins, and
-                              is the *only* thing that can produce REFUSE.
+  4. Policy floor          -- the strictest floor for this tool, class, or
+                              call wins, and is the *only* thing that can
+                              produce REFUSE.
+
+The consequence passed in is the consequence of this particular call. For most
+tools that is the static label; for a tool with an argument classifier it was
+derived from the arguments before the resolver ran (see `registry.py`). Either
+way the steps above are identical.
 
 The design claim, made mechanical: confidence appears only in step 2, and only
 ever adds a tightening bump. There is no branch anywhere that loosens a tier as
@@ -127,7 +133,12 @@ def resolve(
     confidence: float,
     policy: Policy,
     context: dict | None = None,
+    *,
+    arguments: dict | None = None,
 ) -> Resolution:
+    """`consequence` is the consequence of *this call* -- for a tool with an
+    argument classifier, what `ToolSpec.consequence_for(arguments)` returned.
+    `arguments` is read only by policy floors that match on them."""
     ctx = context or {}
     threshold = policy.confidence_threshold
     c = consequence
@@ -164,7 +175,7 @@ def resolve(
         tier = strictest(tier, Tier.PROPOSE)
 
     # 4. policy floor -- the only path to REFUSE
-    floor, floor_name = policy.floor_for(tool, c)
+    floor, floor_name = policy.floor_for(tool, c, arguments)
     policy_applied: str | None = None
     if floor is not None and rank(floor) > rank(tier):
         tier = floor
@@ -207,6 +218,18 @@ def _build_reason(
         f"radius, absorbed by {_ABSORB_PHRASE[c.absorbed_by]}, "
         f"{_LATENCY_PHRASE[c.detection_latency]}."
     )
+    if c.basis == "arguments":
+        why = f": {c.notes}" if c.notes else ""
+        parts.append(
+            f"Classified from this call's arguments, not the tool's static "
+            f"label{why}."
+        )
+    elif c.basis == "fallback":
+        why = f" ({c.notes})" if c.notes else ""
+        parts.append(
+            f"This call's arguments could not be classified{why}, so the "
+            f"tool's declared worst case applies."
+        )
     parts.append(f"Base severity for this class is '{base.value}'.")
 
     if bumps:

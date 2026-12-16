@@ -1,0 +1,19 @@
+# Policy for the per-call demo. Floors only ever tighten.
+
+confidence_threshold: 0.85
+
+floors:
+  tools: {}
+  classes: []
+
+  # Call floors match on one tool's arguments. A condition that cannot be
+  # evaluated (the argument is missing, or is the wrong type to compare) counts
+  # as satisfied, so a malformed call cannot slip under a floor.
+  calls:
+    # Refunds are always held for a human. Past this amount they are out of
+    # scope for the agent entirely.
+    - name: refund-over-500-out-of-scope
+      tool: refund
+      when:
+        amount: {gt: 500}
+      min_tier: refuse
