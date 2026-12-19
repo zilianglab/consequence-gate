@@ -14,7 +14,7 @@ Requires Python 3.11+ (`StrEnum`, PEP 604 unions).
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"        # editable install + pytest
 
-pytest                          # full suite (100 tests; 7 more need the bench/mcp extras)
+pytest                          # full suite (116 tests; 8 more need the bench/mcp extras)
 pytest tests/test_resolver.py   # the resolver is the core; run this after any resolver change
 pytest -k override              # a single area
 pytest tests/test_resolver.py::test_high_confidence_never_loosens_across_the_matrix  # one test
@@ -22,6 +22,7 @@ pytest tests/test_resolver.py::test_high_confidence_never_loosens_across_the_mat
 python examples/itsm/demo.py    # all three scenarios + computed metrics
 python examples/itsm/run_clean.py | run_blocked.py | run_override.py  # individual runs
 python examples/per_call/demo.py  # argument-dependent consequences (classifiers + call floors)
+python examples/linkage/demo.py   # the override loop with automatic linkage (no declared keys)
 
 pip install -e ".[bench]"                       # optional: AgentDojo, for the replay only
 python bench/agentdojo/replay.py [--write]     # replay benchmark calls; --write regenerates RESULTS.md
@@ -47,6 +48,21 @@ Data flows: **registry → policy → resolver → decision → (execute | queue
 4. **`REFUSE` comes only from policy floors, never from the severity heuristic.** The base table and all auto-modifiers cap at `PROPOSE` (see `AUTO_CEILING` / `bump_capped` in `consequence.py`). This is a deliberate deviation from the naive table (external/irreversible is `propose`, not `refuse`) and is defended in the README. Preserve it: the heuristic proposes, policy refuses.
 
 5. **The override loop treats a rejection as evidence about context** (`override.py`). On `gate.reject(call_id, reason_code)`, it re-examines *downstream* calls in the same trace that shared a linkage key (`target_entity`, `source_record`, `retrieved_context` in a call's `context` dict), re-resolves them as tainted, and re-queues any whose tier tightened — logging each re-examination as its own decision.
+
+### Linkage: which calls share a context
+
+The override loop needs to know which calls shared the rejected call's context. Two sources, both routed through `OverrideHandler.link`:
+
+- **Declared keys** in a call's `context` (above). Always honoured, checked first.
+- **Automatic** (`Gate(linkage="auto" | "values")`, `linkage.py`, off by default in the library and on by default in the proxy). The gate reduces each executed call's result to its distinctive values (`linkage.atoms`), records what a new call's arguments draw on under `context["derived_from"]`, and links two calls that share an argument value or (in `auto`) a source result. `linkage.py` is pure; the per-trace state lives in `Gate`.
+
+Rules to keep:
+
+- A link may only ever feed taint, which only tightens. Never use linkage to loosen or skip a check.
+- Automatic links are not drawn to self-contained calls (reversible, task, agent); declared keys still are. Without this a rejection stops the agent re-reading what it got wrong.
+- A rejection also taints *later* calls in the trace (`Gate._rejections`, applied in `_resolve`), with declared or automatic links.
+- `reexamine` skips follow-up records (`:re`, `:source`, `:approved`) and calls already re-examined, so a second rejection does not duplicate ids.
+- Matching is on values, not meaning. Do not replace it with a model call or anything non-deterministic: the audit must be replayable.
 
 ### Per-call consequences
 

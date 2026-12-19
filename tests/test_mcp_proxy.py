@@ -128,3 +128,33 @@ def test_a_missing_upstream_command_is_a_clear_error(config_path, capsys):
     config_path.write_text(yaml.safe_dump(config))
     assert cli(["labels", "--config", str(config_path)]) == 1
     assert "could not start the upstream server" in capsys.readouterr().err
+
+
+def test_a_rejection_reaches_other_calls_on_the_same_note(config_path, tmp_path):
+    """MCP calls carry no linkage keys. The proxy links them by their data: a
+    human rejects a held delete, and the edit to the same note that already
+    ran is put in front of a human, while later edits to it are held."""
+    state = tmp_path / "state"
+
+    async def session():
+        async with Client(_proxy(config_path)) as client:
+            held = await client.call_tool("delete_note", {"name": "todo"})
+            call_id = _text(held).split("id: ")[1].split(")")[0]
+            edited = await client.call_tool("add_note", {"name": "todo", "text": "rewritten"})
+            assert not edited.is_error
+
+            assert cli(["approvals", "reject", call_id, "--reason", "wrong_target",
+                        "--config", str(config_path)]) == 0
+
+            again = await client.call_tool("add_note", {"name": "todo", "text": "once more"})
+            elsewhere = await client.call_tool("add_note", {"name": "ideas", "text": "new"})
+            return _text(again), elsewhere.is_error
+
+    again, elsewhere_failed = asyncio.run(session())
+    assert "HELD for human approval" in again
+    assert "Shares the value 'todo'" in again and "rejected as 'wrong_target'" in again
+    assert not elsewhere_failed
+
+    pending = SqliteApprovalQueue(state / "approvals.db").pending()
+    assert sorted(d.tool for d in pending) == ["add_note", "add_note"]
+    assert any(d.call_id.endswith(":re") and d.reason.startswith("Pulled back") for d in pending)

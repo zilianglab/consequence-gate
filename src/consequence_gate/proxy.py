@@ -59,8 +59,14 @@ class ProxyConfig:
           read_note: {reversibility: reversible, blast_radius: task,
                       absorbed_by: agent, detection_latency: immediate}
         unlabelled: {...}               # optional label for tools not listed
+        linkage: auto                   # optional: auto (default), values or off
         confidence_threshold: 0.85      # optional; same keys as a policy file
         floors: {...}
+
+    `linkage` decides which other calls a rejection re-examines. An MCP call
+    carries no linkage keys, so the proxy works them out from the data
+    (`linkage.py`): `auto` links calls that share a value or draw on the same
+    earlier result, `values` only those that share a value, `off` none.
     """
 
     upstream: dict
@@ -68,6 +74,7 @@ class ProxyConfig:
     labels: dict[str, Consequence]
     unlabelled: Consequence
     policy: Policy
+    linkage: str | None = "auto"
 
     @staticmethod
     def from_dict(data: dict, *, base: Path | None = None) -> "ProxyConfig":
@@ -81,6 +88,11 @@ class ProxyConfig:
         unlabelled = (
             _label(data["unlabelled"], "unlabelled") if data.get("unlabelled") else UNLABELLED
         )
+        linkage = data.get("linkage", "auto")
+        if linkage in ("off", "none", False, None):
+            linkage = None
+        elif linkage not in ("auto", "values"):
+            raise ValueError(f"linkage: expected auto, values or off, got {linkage!r}")
         upstream = dict(data.get("upstream") or {})
         if base is not None:
             # Relative paths in the upstream command resolve next to the config
@@ -92,6 +104,7 @@ class ProxyConfig:
             labels=labels,
             unlabelled=unlabelled,
             policy=Policy.from_dict(data),
+            linkage=linkage,
         )
 
     @staticmethod
@@ -166,6 +179,7 @@ class GateProxy:
             audit=AuditLog(self.config.audit_path, resume=True),
             clock=SystemClock(),
             queue=self.queue,
+            linkage=self.config.linkage,
         )
         for name in self.tool_names:
             self.gate.register(

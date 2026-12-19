@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from .audit import AuditLog, Decision, StepClock
 from .consequence import Tier
+from .linkage import DERIVED_FROM, Seen, atoms, derive
 from .override import OverrideHandler, REASON_CODES
 from .policy import Policy, as_policy
 from .registry import Registry, ToolSpec
@@ -101,6 +102,7 @@ class Gate:
         clock=None,
         confidence_penalty: float = 0.35,
         queue=None,
+        linkage: str | None = None,
     ) -> None:
         self.registry = registry if registry is not None else Registry()
         self.policy = as_policy(policy)
@@ -114,8 +116,15 @@ class Gate:
             clock=self.clock,
             requeue=self._requeue,
             confidence_penalty=confidence_penalty,
+            linkage=linkage,
         )
+        self.linkage = linkage
         self._counters: dict[str, int] = {}
+        # Per trace: the results of executed calls (reduced to their
+        # distinctive values, kept only with automatic linkage), and the calls
+        # a human has rejected, so later calls can be checked against both.
+        self._history: dict[str, list[Seen]] = {}
+        self._rejections: dict[str, list[tuple[str, str, dict, dict]]] = {}
 
     # --- registration ------------------------------------------------------
 
@@ -193,10 +202,26 @@ class Gate:
     def _resolve(self, trace_id, tool, arguments, confidence, context, call_id) -> _Resolved:
         spec = self.registry.get(tool)
         call_id = call_id or self._next_call_id(trace_id)
-        context = context or {}
+        context = dict(context or {})
 
         t0 = time.perf_counter()
         consequence = spec.consequence_for(arguments)
+        if self.linkage is not None and DERIVED_FROM not in context:
+            derived = derive(arguments, self._history.get(trace_id, ()))
+            if derived:
+                context[DERIVED_FROM] = derived
+        if "tainted_by" not in context:
+            # A rejection is evidence about context for the calls that come
+            # after it too, not only for those already in the trace.
+            for rej_id, code, rej_args, rej_ctx in reversed(self._rejections.get(trace_id, [])):
+                link = self.override.link(rej_args, rej_ctx, arguments, context, consequence)
+                if link is not None:
+                    context["tainted_by"] = {
+                        "call_id": rej_id,
+                        "reason_code": code,
+                        "shared": link,
+                    }
+                    break
         res = resolve(
             tool, consequence, confidence, self.policy, context, arguments=arguments
         )
@@ -236,7 +261,18 @@ class Gate:
         )
         if outcome == "queued":
             self.queue.enqueue(decision)
+        elif outcome == "executed" and error is None:
+            self._remember(trace_id, r.call_id, tool, value)
         return CallResult(decision=decision, value=value, error=error)
+
+    def _remember(self, trace_id: str, call_id: str, tool: str, value) -> None:
+        if self.linkage is None:
+            return
+        values = atoms(value)
+        if values:
+            history = self._history.setdefault(trace_id, [])
+            history.append(Seen(call_id, tool, values))
+            del history[:-_HISTORY]
 
     def run(self, calls) -> list[Decision]:
         """Drive an iterable of ProposedCall through the gate in order."""
@@ -305,6 +341,8 @@ class Gate:
         self.audit.record(
             committed, cost=spec.cost, tool_ms=tool_ms, success=error is None
         )
+        if error is None:
+            self._remember(queued.trace_id, queued.call_id, queued.tool, value)
         return CallResult(decision=committed, value=value, error=error)
 
     def reject(self, call_id: str, reason_code: str, note: str = "") -> list[Decision]:
@@ -324,6 +362,9 @@ class Gate:
             outcome="overridden",
         )
         entry = self.audit.record(rejected, context=_ctx_of(self.audit, call_id))
+        self._rejections.setdefault(queued.trace_id, []).append(
+            (queued.call_id, reason_code, queued.arguments, entry.context)
+        )
         return self.override.reexamine(entry, reason_code=reason_code, note=note)
 
     # --- internals ---------------------------------------------------------
@@ -336,6 +377,10 @@ class Gate:
         n = self._counters.get(trace_id, 0)
         self._counters[trace_id] = n + 1
         return f"{trace_id}:c{n}"
+
+
+# Results remembered per trace for automatic linkage; older ones are dropped.
+_HISTORY = 500
 
 
 def _replace(decision: Decision, **changes) -> Decision:
@@ -360,6 +405,7 @@ def gate(
     clock=None,
     confidence_penalty: float = 0.35,
     queue=None,
+    linkage: str | None = None,
 ) -> Gate:
     """Wrap an existing agent loop in a gate.
 
@@ -377,6 +423,7 @@ def gate(
         clock=clock,
         confidence_penalty=confidence_penalty,
         queue=queue,
+        linkage=linkage,
     )
     if agent is not None:
         g.run(agent)
