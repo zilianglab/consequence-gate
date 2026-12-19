@@ -201,7 +201,7 @@ How it behaves, and where it stops:
 - **MCP calls carry no confidence, and the gate does not need one.** `confidence` is optional everywhere. Without it a call is resolved on its consequences alone, which is all a high confidence could have bought.
 - **A tool's own failure is passed back and logged as one.** If the server answers with an error result, the agent still receives it, and the audit records the call as failed.
 - **Held calls and the audit trail survive a restart.** Both live in `state_dir` (`approvals.db`, `audit.jsonl`).
-- **A rejection is recorded but re-examines nothing.** The override loop needs linkage keys between calls, and MCP calls do not carry them.
+- **A rejection reaches the calls that shared its data.** MCP calls carry no linkage keys, so the proxy links them automatically (see [Which calls share a context](#which-calls-share-a-context)). A call that already ran and is now suspect appears in `approvals list` for review, and later calls that reuse the rejected value are held. The proxy cannot undo what a remote tool already did. `linkage: values` or `linkage: off` in the config narrows or disables this.
 - **Tools only, stdio only.** Resources and prompts are not passed through, and the upstream must be a stdio server.
 - **It governs only what passes through it.** If the client is also connected to the real server directly, the gate sees none of those calls.
 
@@ -239,7 +239,37 @@ Consequence Gate treats a rejection as evidence about **context**, not just abou
 3. It finds the ones built on the same context — the same target entity, source record, or retrieved context as the rejected call — and re-runs the resolver against them with that context now marked suspect.
 4. Anything whose tier tightened is pulled back and re-queued, and the re-examination is logged as its own decision so the audit trail shows *why* an already-approved call got clawed back.
 
-A rejection is evidence the agent misread the context, and every call that shared that context is now suspect.
+A rejection is evidence the agent misread the context, and every call that shared that context is now suspect. That holds for the calls that come after the rejection too: a later call in the same trace that shares the rejected call's context is held when it arrives.
+
+### Which calls share a context
+
+There are two ways the gate can know.
+
+**Declared.** The caller passes linkage keys with each call (`context={"target_entity": ..., "source_record": ..., "retrieved_context": ...}`), and two calls with an equal key are linked. This is what the ITSM demo does.
+
+**Automatic.** `gate(linkage="auto")` works it out from the data, for callers that cannot declare anything, such as an agent behind the MCP proxy. The gate already runs the tools, so it sees what they return:
+
+- A call *draws on* an earlier call when a distinctive value in its arguments also appears in that call's result.
+- Two calls are linked when they share a distinctive argument value, or when both draw on the same earlier result. `linkage="values"` keeps only the first kind.
+
+"Distinctive" is a fixed test, not a judgement: a whole argument value of four or more characters, an identifier inside longer text (an address, an id, a URL, a path), or a number of four or more digits. `examples/linkage/demo.py` replays the override story below with no keys declared. After the email to the wrong address is rejected:
+
+```
+[HOLD] propose        draft_response(to=ext-partner@wrong.example, body=Closing note.)  conf=none
+       Pulled back after re-examination — this call had already executed. Reversible,
+       record-level blast radius, absorbed by an operator, immediate detection. Base
+       severity for this class is 'execute'. No confidence was supplied, so it adds no
+       caution. Shares the value 'ext-partner@wrong.example' (taken from the result of
+       call auto-INC-4471:c0, read_ticket) with call auto-INC-4471:c2, which a human
+       rejected as 'wrong_target'; the context it was built on is now suspect, so it is
+       held for review. Prepared but held; a human must commit before it executes.
+```
+
+Three properties keep this honest:
+
+- **It can only tighten.** A link is used for one thing, re-examining a call as tainted, and taint can only raise a tier. A missed link costs a missed re-examination; a spurious one costs a human a second look.
+- **It matches values, not meaning.** If the agent paraphrases, or the bad data shaped a decision without appearing in any argument, there is no link. Declared keys remain the precise option.
+- **Lookups are left alone.** An automatic link is not drawn to a call that is reversible, task-level and absorbed by the agent. There is nothing in it for a human to review, and holding it would stop the agent from re-reading what it got wrong.
 
 ---
 
@@ -423,6 +453,7 @@ agent loop (existing, unmodified)
 | `resolver.py` | **the pure tier resolution and reason generation** |
 | `audit.py` | append-only, replayable decision log |
 | `override.py` | rejection capture and trace re-examination |
+| `linkage.py` | automatic linkage: which calls share data, as pure functions of arguments and results |
 | `metrics.py` | everything above, computed from the log |
 | `gate.py` | the public wrapper |
 | `store.py` | a SQLite approval queue that survives a restart |
@@ -449,9 +480,10 @@ git clone https://github.com/zilianglab/consequence-gate && cd consequence-gate
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                              # 100 tests; test_resolver.py is the important one
+pytest                              # 116 tests; test_resolver.py is the important one
 python examples/itsm/demo.py        # all three runs + computed metrics
 python examples/per_call/demo.py    # argument-dependent consequences
+python examples/linkage/demo.py     # the override loop with no linkage keys declared
 ```
 
 The only runtime dependency is PyYAML (for loading policy files); `pytest` is the only dev dependency. The AgentDojo replay needs the optional `bench` extra and the MCP proxy needs the optional `mcp` extra; their tests are skipped when the extra is not installed.

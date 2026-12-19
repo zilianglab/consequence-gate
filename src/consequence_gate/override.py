@@ -20,7 +20,8 @@ from dataclasses import replace
 from typing import Callable
 
 from .audit import AuditEntry, AuditLog, Decision
-from .consequence import rank
+from .consequence import Consequence, rank
+from .linkage import DERIVED_FROM, shared_link
 from .policy import Policy
 from .registry import Registry
 from .resolver import resolve
@@ -53,7 +54,14 @@ class OverrideHandler:
         clock,
         requeue: Callable[[Decision], None],
         confidence_penalty: float = 0.35,
+        linkage: str | None = None,
     ) -> None:
+        if linkage not in (None, "auto", "values"):
+            raise ValueError(f"linkage must be None, 'auto' or 'values', got {linkage!r}")
+        # None: only the linkage keys a caller declares. "auto": also link calls
+        # by the data they share (see linkage.py). "values": as "auto", but two
+        # calls must share a value, not merely draw on the same earlier result.
+        self.linkage = linkage
         self.audit = audit
         self.policy = policy
         self.registry = registry
@@ -74,27 +82,65 @@ class OverrideHandler:
             default=rejected.seq,
         )
 
+        already = {e.decision.call_id for e in trace}
         source = self._find_source(trace, rejected)
-        if source is not None:
+        if source is not None and f"{source.decision.call_id}:source" not in already:
             # Not a re-queue, just a note in the trail: this is where the bad
             # context entered the trace.
             self._record_source_note(rejected, source, reason_code)
 
         # Re-examine downstream calls: those proposed after the rejected one that
-        # were built on the same context.
+        # were built on the same context. Follow-up records (commits, source
+        # notes, earlier re-examinations) are not calls, and a call that has
+        # already been re-examined is not pulled back twice.
         results: list[Decision] = []
         for entry in trace:
             if entry.seq <= rej_seq:
                 continue
             if entry.decision.outcome in (None, "overridden"):
                 continue
-            link = _shared_link(rej_ctx, entry.context)
+            call_id = entry.decision.call_id
+            if call_id.endswith(_FOLLOW_UPS) or f"{call_id}:re" in already:
+                continue
+            link = self.link(
+                rejected.decision.arguments,
+                rej_ctx,
+                entry.decision.arguments,
+                entry.context,
+                entry.decision.consequence,
+            )
             if link is None:
                 continue
             revised = self._retier(entry, rejected, reason_code, link)
             if revised is not None:
                 results.append(revised)
         return results
+
+    def link(
+        self,
+        a_arguments: dict,
+        a_ctx: dict,
+        b_arguments: dict,
+        b_ctx: dict,
+        b_consequence: Consequence | None = None,
+    ) -> str | None:
+        """How call `b` is linked to rejected call `a`, as a phrase, or None.
+        Declared linkage keys come first; with automatic linkage on, shared
+        data is checked next.
+
+        An automatic link is not drawn to a call that is self-contained
+        (reversible, task-level, absorbed by the agent): a lookup has nothing
+        for a human to review, and holding it would stop the agent from
+        re-reading the very thing it got wrong. A caller who declares a key on
+        such a call has asked for it to be linked, and it is."""
+        declared = _shared_link(a_ctx, b_ctx)
+        if declared is not None or self.linkage is None:
+            return declared
+        if b_consequence is not None and _self_contained(b_consequence):
+            return None
+        return shared_link(
+            a_arguments, a_ctx, b_arguments, b_ctx, shared_source=self.linkage == "auto"
+        )
 
     def _retier(
         self,
@@ -157,6 +203,13 @@ class OverrideHandler:
                 break
             if _shared_link(rejected.context, entry.context) is not None:
                 return entry
+        if self.linkage is not None:
+            # No declared key: the origin is the earliest result the rejected
+            # call's arguments drew on.
+            for origin in rejected.context.get(DERIVED_FROM, ()):
+                for entry in trace:
+                    if entry.decision.call_id == origin["call_id"]:
+                        return entry
         return None
 
     def _record_source_note(
@@ -164,6 +217,16 @@ class OverrideHandler:
     ) -> None:
         d = source.decision
         link = _shared_link(rejected.context, source.context)
+        if link is None:
+            values = next(
+                (
+                    o["values"]
+                    for o in rejected.context.get(DERIVED_FROM, ())
+                    if o["call_id"] == d.call_id
+                ),
+                [],
+            )
+            link = "the value " + ", ".join(f"'{v}'" for v in values[:3])
         note = replace(
             d,
             call_id=f"{d.call_id}:source",
@@ -176,6 +239,17 @@ class OverrideHandler:
             outcome=d.outcome,
         )
         self.audit.record(note, context=source.context, cost=0.0)
+
+
+_FOLLOW_UPS = (":re", ":source", ":approved")
+
+
+def _self_contained(c: Consequence) -> bool:
+    return (
+        c.reversibility == "reversible"
+        and c.blast_radius == "task"
+        and c.absorbed_by == "agent"
+    )
 
 
 def _shared_link(a: dict, b: dict) -> str | None:

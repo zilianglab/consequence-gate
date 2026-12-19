@@ -556,7 +556,8 @@ mcp-fbf58d3c:c1  <span class="hold">[pending]</span>  delete_note({"name": "todo
       <p><b>An approval is a grant for one exact call.</b> It does not run the call behind the agent's back. The agent sends the same call again and that attempt goes through, once.</p>
       <p><b>A tool with no label is held on every call.</b> The server's own annotations are ignored: they are the server describing itself.</p>
       <p><b>No confidence is needed.</b> MCP calls carry none, and the gate resolves on consequences alone.</p>
-      <p><b>Limits.</b> Tools only, stdio servers only, and a rejection through the proxy does not yet re-examine earlier calls.</p>
+      <p><b>A rejection reaches related calls.</b> MCP calls carry no linkage keys, so the proxy links calls by the data they share. A call that already ran on the rejected value is put in front of a human, and later calls that reuse it are held.</p>
+      <p><b>Limits.</b> Tools only, stdio servers only, and the proxy cannot undo what a remote tool already did.</p>
     </div>
   </section>
 
