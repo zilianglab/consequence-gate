@@ -1,6 +1,6 @@
 [project]
 name = "agent-consequence-gate"  # `consequence-gate` is another project on PyPI
-version = "0.1.0"
+version = "0.2.0"
 description = "A governance layer that decides whether an agent's tool call is allowed to execute, based on what being wrong would cost."
 readme = "README.md"
 requires-python = ">=3.11"
