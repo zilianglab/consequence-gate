@@ -21,12 +21,18 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, get_args
 
 import yaml
 
 from .audit import AuditLog, Decision, SystemClock
-from .consequence import Consequence
+from .consequence import (
+    AbsorbedBy,
+    BlastRadius,
+    Consequence,
+    DetectionLatency,
+    Reversibility,
+)
 from .gate import Gate
 from .policy import Policy
 from .store import Held, SqliteApprovalQueue
@@ -256,3 +262,54 @@ def _rejected_message(held: Held) -> str:
         f"REJECTED by a human as '{held.reason_code or 'other'}'{why} "
         f"(id: {held.call_id}). This call will not run. Do not retry it."
     )
+
+
+@dataclass(frozen=True)
+class ToolInfo:
+    """What a server says about one of its tools. `hints` are the server's own
+    claims (MCP annotations); they are shown to the person writing labels and
+    never used to decide anything."""
+
+    name: str
+    description: str = ""
+    hints: tuple[str, ...] = ()
+
+
+def label_stub(tools: list[ToolInfo], config: ProxyConfig, *, every: bool = False) -> str:
+    """YAML to paste under `tools:` in the gate config: one entry per tool that
+    has no label yet (or per tool, with `every`). Each entry starts at the
+    label an unlabelled tool already gets, so pasting it changes nothing until
+    a person edits it. The gate never fills labels in by itself."""
+    wanted = [t for t in tools if every or t.name not in config.labels]
+    missing = sum(1 for t in tools if t.name not in config.labels)
+    lines = [f"# {missing} of {len(tools)} tools have no label."]
+    if not wanted:
+        return lines[0] + "\n"
+    lines += [
+        "# Paste the entries below under `tools:` in the gate config, then edit each one.",
+        "# A new entry starts at the worst case, which is how an unlabelled tool is",
+        "# already treated: held for approval on every call.",
+        "#",
+        "#   reversibility:     " + " | ".join(get_args(Reversibility)),
+        "#   blast_radius:      " + " | ".join(get_args(BlastRadius)),
+        "#   absorbed_by:       " + " | ".join(get_args(AbsorbedBy)),
+        "#   detection_latency: " + " | ".join(get_args(DetectionLatency)),
+        "",
+    ]
+    for tool in wanted:
+        label = config.labels.get(tool.name, config.unlabelled)
+        about = " ".join(tool.description.split())
+        if lines[-1]:
+            lines.append("")
+        if about:
+            lines.append("  # " + (about if len(about) <= 100 else about[:97] + "..."))
+        if tool.hints:
+            lines.append(
+                "  # The server describes it as: " + ", ".join(tool.hints) + ". Check; the gate ignores this."
+            )
+        lines.append(
+            f"  {tool.name}:\n"
+            f"    {{reversibility: {label.reversibility}, blast_radius: {label.blast_radius}, "
+            f"absorbed_by: {label.absorbed_by}, detection_latency: {label.detection_latency}}}"
+        )
+    return "\n".join(lines) + "\n"

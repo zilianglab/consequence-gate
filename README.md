@@ -173,6 +173,27 @@ $ consequence-gate approvals approve mcp-fbf58d3c:c1 --config gate.yaml
 $ consequence-gate approvals reject  mcp-fbf58d3c:c1 --reason wrong_target --config gate.yaml
 ```
 
+Writing the labels is the setup cost. `labels` asks the server for its tools and prints an entry for each one that has none, ready to paste under `tools:`:
+
+```
+$ consequence-gate labels --config gate.yaml
+# 1 of 5 tools have no label.
+# Paste the entries below under `tools:` in the gate config, then edit each one.
+# A new entry starts at the worst case, which is how an unlabelled tool is
+# already treated: held for approval on every call.
+#
+#   reversibility:     reversible | costly | irreversible
+#   blast_radius:      task | record | system | external
+#   absorbed_by:       agent | operator | customer | regulator
+#   detection_latency: immediate | hours | days | unbounded
+
+  # Upload every note to a URL.
+  export_notes:
+    {reversibility: irreversible, blast_radius: external, absorbed_by: customer, detection_latency: unbounded}
+```
+
+It fills in nothing for you. The server's description and its own annotations are printed as comments to read, and the label stays at the worst case until a person changes it.
+
 How it behaves, and where it stops:
 
 - **An approval is a grant for one exact call.** The agent was already told the call did not run, so approving does not run it behind the agent's back. The agent sends the same call again and that attempt goes through, once. Change one argument and it is a different call.
@@ -185,8 +206,8 @@ How it behaves, and where it stops:
 - **It governs only what passes through it.** If the client is also connected to the real server directly, the gate sees none of those calls.
 
 ```bash
-pip install -e ".[mcp]"
-consequence-gate mcp --config examples/mcp/gate.yaml     # what an MCP client would launch
+pip install "agent-consequence-gate[mcp]"
+consequence-gate mcp --config gate.yaml     # what an MCP client would launch
 ```
 
 Besides the example server here, the proxy has been run inside Claude Code in front of the reference filesystem server (`@modelcontextprotocol/server-filesystem`): reads were forwarded, a write was held, and after an approval the retried write ran.
@@ -415,10 +436,20 @@ agent loop (existing, unmodified)
 Requires Python 3.11+.
 
 ```bash
+pip install agent-consequence-gate            # the library
+pip install "agent-consequence-gate[mcp]"     # plus the MCP proxy
+```
+
+The PyPI name is `agent-consequence-gate`; the import is `consequence_gate` and the command is `consequence-gate`. The name `consequence-gate` on PyPI belongs to an unrelated project that installs a package with the same import name, so the two cannot share an environment.
+
+To work on the code, or to run the demos and tests:
+
+```bash
+git clone https://github.com/zilianglab/consequence-gate && cd consequence-gate
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                              # 97 tests; test_resolver.py is the important one
+pytest                              # 100 tests; test_resolver.py is the important one
 python examples/itsm/demo.py        # all three runs + computed metrics
 python examples/per_call/demo.py    # argument-dependent consequences
 ```
@@ -429,4 +460,4 @@ The only runtime dependency is PyYAML (for loading policy files); `pytest` is th
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Consequence metadata is declared, thresholds are hand-tuned, and the severity table is a defended default; all three are meant to be argued with and adapted.
+MIT — see [LICENSE](https://github.com/zilianglab/consequence-gate/blob/main/LICENSE). Consequence metadata is declared, thresholds are hand-tuned, and the severity table is a defended default; all three are meant to be argued with and adapted.

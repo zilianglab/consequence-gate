@@ -113,3 +113,18 @@ def test_cli_lists_and_rejects_held_calls(config_path, tmp_path, capsys):
     assert retried.is_error and "REJECTED by a human as 'wrong_target' (keep it)" in _text(retried)
     assert _text(still_there) == "gate on consequences"
     assert cli(["approvals", "approve", call_id, "--config", str(config_path)]) == 1
+
+
+def test_labels_command_lists_the_servers_unlabelled_tools(config_path, capsys):
+    assert cli(["labels", "--config", str(config_path)]) == 0
+    out = capsys.readouterr().out
+    assert "1 of 5 tools have no label" in out
+    assert list(yaml.safe_load("tools:\n" + out)["tools"]) == ["export_notes"]
+
+
+def test_a_missing_upstream_command_is_a_clear_error(config_path, capsys):
+    config = yaml.safe_load(config_path.read_text())
+    config["upstream"]["command"] = "no-such-command-anywhere"
+    config_path.write_text(yaml.safe_dump(config))
+    assert cli(["labels", "--config", str(config_path)]) == 1
+    assert "could not start the upstream server" in capsys.readouterr().err

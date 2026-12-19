@@ -9,45 +9,86 @@ the upstream one, and nothing else about the client changes.
 
 Only tools are proxied. Resources and prompts are not passed through.
 
-Requires the `mcp` extra: pip install "consequence-gate[mcp]".
+Requires the `mcp` extra: pip install "agent-consequence-gate[mcp]".
 """
 
 from __future__ import annotations
 
 import sys
 
-from .proxy import GateProxy, ProxyConfig
+from .proxy import GateProxy, ProxyConfig, ToolInfo
 
 
-async def serve(config: ProxyConfig) -> None:
+def _sdk():
     try:
-        from mcp import Client, StdioServerParameters, types
-        from mcp.server.lowlevel import Server
-        from mcp.server.stdio import stdio_server
+        import mcp
+        import mcp.server.lowlevel
+        import mcp.server.stdio
     except ImportError as exc:  # pragma: no cover - exercised only without the extra
         raise SystemExit(
-            'The MCP proxy needs the MCP SDK: pip install "consequence-gate[mcp]"'
+            'The MCP proxy needs the MCP SDK: pip install "agent-consequence-gate[mcp]"'
         ) from exc
+    return mcp
 
+
+def _upstream(config: ProxyConfig):
+    """A client for the upstream server named in the config (not yet connected)."""
+    mcp = _sdk()
     upstream_cfg = config.upstream
     if not upstream_cfg.get("command"):
         raise SystemExit("config: `upstream.command` is required")
-    params = StdioServerParameters(
-        command=upstream_cfg["command"],
-        args=[str(a) for a in upstream_cfg.get("args", [])],
-        env=upstream_cfg.get("env"),
-        cwd=upstream_cfg.get("cwd"),
+    return mcp.Client(
+        mcp.StdioServerParameters(
+            command=upstream_cfg["command"],
+            args=[str(a) for a in upstream_cfg.get("args", [])],
+            env=upstream_cfg.get("env"),
+            cwd=upstream_cfg.get("cwd"),
+        )
     )
 
-    async with Client(params) as upstream:
-        tools = []
-        cursor = None
-        while True:
-            page = await upstream.list_tools(cursor=cursor)
-            tools.extend(page.tools)
-            cursor = page.next_cursor
-            if not cursor:
-                break
+
+async def _list_tools(upstream) -> list:
+    tools = []
+    cursor = None
+    while True:
+        page = await upstream.list_tools(cursor=cursor)
+        tools.extend(page.tools)
+        cursor = page.next_cursor
+        if not cursor:
+            return tools
+
+
+_HINTS = (
+    ("read_only_hint", "read-only", "not read-only"),
+    ("destructive_hint", "destructive", "not destructive"),
+    ("open_world_hint", "reaches outside systems", "closed-world"),
+)
+
+
+async def upstream_tools(config: ProxyConfig) -> list[ToolInfo]:
+    """Launch the upstream server just long enough to list its tools."""
+    async with _upstream(config) as upstream:
+        tools = await _list_tools(upstream)
+    infos = []
+    for tool in tools:
+        notes = tool.annotations
+        hints = tuple(
+            yes if getattr(notes, field) else no
+            for field, yes, no in _HINTS
+            if notes is not None and getattr(notes, field, None) is not None
+        )
+        infos.append(ToolInfo(tool.name, tool.description or "", hints))
+    return infos
+
+
+async def serve(config: ProxyConfig) -> None:
+    mcp = _sdk()
+    types = mcp.types
+    Server = mcp.server.lowlevel.Server
+    stdio_server = mcp.server.stdio.stdio_server
+
+    async with _upstream(config) as upstream:
+        tools = await _list_tools(upstream)
 
         async def forward(name: str, arguments: dict):
             return await upstream.call_tool(name, arguments)
